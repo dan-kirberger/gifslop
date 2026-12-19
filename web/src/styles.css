@@ -1454,7 +1454,9 @@ a.timelink.small {
     top: 8px;
     max-height: calc(100vh - 16px);
     overflow-y: auto;
-    overscroll-behavior: contain;
+    /* no overscroll-behavior: contain — when the panel has nothing left to scroll the wheel
+       must still reach the page (the panel starts below the top bar, so its end can be
+       off-screen until the page scrolls) */
   }
 }
 @media (max-width: 960px) {

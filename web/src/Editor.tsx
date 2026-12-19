@@ -57,6 +57,11 @@ const DEFAULT_SETTINGS: ExportSettings = { format: "gif", width: 480, fps: 15, a
 const GIF_WIDTHS = [320, 400, 480, 640, 800];
 const MP4_WIDTHS = [720, 1080, 1280, 1920];
 
+/** Once an export's preview has its real size, bring its Download button into view. */
+function revealDownload(e: { currentTarget: HTMLElement }) {
+  e.currentTarget.parentElement?.querySelector(".row")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
 export default function Editor({
   path,
   initialT,
@@ -1469,9 +1474,17 @@ export default function Editor({
             {job?.status === "done" && job.result && (
               <div className="result">
                 {job.result.format === "gif" ? (
-                  <img src={urls.exportFile(job.result.id)} alt={job.result.name} />
+                  <img src={urls.exportFile(job.result.id)} alt={job.result.name} onLoad={revealDownload} />
                 ) : (
-                  <video src={urls.exportFile(job.result.id)} controls loop autoPlay muted playsInline />
+                  <video
+                    src={urls.exportFile(job.result.id)}
+                    controls
+                    loop
+                    autoPlay
+                    muted
+                    playsInline
+                    onLoadedMetadata={revealDownload}
+                  />
                 )}
                 <div className="row">
                   <a className="button primary" href={urls.exportFile(job.result.id, true)}>
