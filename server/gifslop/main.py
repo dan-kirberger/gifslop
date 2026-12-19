@@ -382,6 +382,8 @@ if WEB_DIST.is_dir():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(404, "no such API endpoint")  # not the app page
         f = (WEB_DIST / full_path).resolve()
         if full_path and f.is_file() and WEB_DIST.resolve() in f.parents:
             return FileResponse(f, headers={"Cache-Control": "no-cache"})

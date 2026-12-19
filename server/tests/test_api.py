@@ -26,6 +26,10 @@ def test_browse_and_search():
     assert hits[0]["path"].endswith("Mole Hunt.mkv")
 
 
+def test_unknown_api_paths_are_404_not_the_app_page():
+    assert client.get("/api/nope").status_code == 404
+
+
 def test_browse_refuses_escapes():
     assert client.get("/api/browse", params={"path": "../.."}).status_code == 400
 
@@ -93,6 +97,7 @@ def test_sticker_versions_share_a_group():
     listed = {x["id"]: x for x in client.get("/api/assets").json()}
     assert listed[b["id"]]["group"] == a["id"] and listed[b["id"]]["name"] == "pal"
     assert listed[b["id"]]["variant"] == "cut out"
-    assert client.get(f"/api/assets/{a['id']}").status_code == 200
+    img = client.get(f"/api/assets/{a['id']}.png")
+    assert img.status_code == 200 and img.headers["content-type"] == "image/png"
     client.delete(f"/api/assets/{a['id']}", params={"group": "true"})
     assert not [x for x in client.get("/api/assets").json() if x["group"] == a["id"]]
