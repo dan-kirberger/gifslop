@@ -64,25 +64,38 @@ screen and recent errors to `data/debug/<id>.json` and copies the id; opening
 
 ## Deploy on Unraid
 
-Build the image (on the Unraid box, or build elsewhere and push to a registry):
+CI publishes the image to `ghcr.io/dan-kirberger/gifslop` (`:latest` from main, `:1.2.3` from
+`v1.2.3` tags). [unraid/gifslop.xml](unraid/gifslop.xml) is a ready-made Unraid template:
 
-```sh
-docker build -t gifslop:latest .
-```
+1. On the Unraid box (terminal or SSH):
+   ```sh
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-gifslop.xml \
+     https://raw.githubusercontent.com/dan-kirberger/gifslop/main/unraid/gifslop.xml
+   ```
+2. Docker tab → **Add Container** → Template: **gifslop**. Check the media share and
+   libraries, fill in the GPU worker URL/token if you have one, **Apply**.
+3. First start only: the container's log says *To authenticate, visit …* — open that link to
+   add the `gifslop` device to your tailnet. (Then, in the Tailscale admin, *Disable key expiry*
+   for it.)
+4. Open **https://gifslop.&lt;your-tailnet&gt;.ts.net** (the container's WebUI menu entry).
 
-Then use [docker-compose.yml](docker-compose.yml) with the Compose Manager plugin, or create a
-container in the Unraid UI with:
+The template turns on Unraid 7's **Use Tailscale** (with **Serve**): the container joins your
+tailnet as its own device and Tailscale Serve gives it HTTPS — and tells gifslop who each visitor
+is, so exports show their owner. Your tailnet needs MagicDNS and HTTPS certificates enabled.
+The plain `http://<unraid>:8765` address still works on the LAN. People who use the container's
+plain http tailnet address (`http://gifslop:8000`) can't be told apart, and the 👤 chip says so.
 
-| Setting | Value |
-| --- | --- |
-| Port | host `8765` → container `8000` |
-| Path | `/mnt/user/vault` → `/media` (**read-only**) |
-| Path | `/mnt/user/appdata/gifslop` → `/data` |
-| Device | `/dev/dri` (Intel iGPU, speeds up HDR / Dolby Vision previews) |
-| Variable | `GIFSLOP_LIBRARIES=TV,Movies` |
-| Extra params | `--user 99:100` |
+| Template setting | Default | |
+| --- | --- | --- |
+| Media | `/mnt/user/vault` → `/media` (read-only) | your media share |
+| Libraries | `TV,Movies` | folders inside it to show |
+| App data | `/mnt/user/appdata/gifslop` → `/data` | exports, stickers, caches, Tailscale state |
+| Web UI port | `8765` → `8000` | LAN access |
+| Intel iGPU | `/dev/dri` | speeds up HDR / Dolby Vision previews; remove if absent |
+| GPU worker URL / token | — | see [GPU worker](#gpu-worker-optional) |
 
-Open `http://<unraid>:8765` (or via its Tailscale name).
+Without the template: [docker-compose.yml](docker-compose.yml) (Compose Manager plugin) has the
+same mounts; there, mount the host's `tailscaled.sock` to tell people apart instead.
 
 ### Configuration
 

@@ -2,7 +2,8 @@
 
 Everyone reaches gifslop over a Tailscale tailnet (or the LAN), so identity comes from there:
 
-1. `tailscale serve` in front of the app adds Tailscale-User-Login / -Name headers.
+1. `tailscale serve` in front of the app adds Tailscale-User-Login / -Name headers. That's what
+   Unraid 7's "Use Tailscale" container option sets up (https://gifslop.<tailnet>.ts.net).
 2. Otherwise the caller's tailnet IP (100.64.0.0/10) is looked up with Tailscale's whois:
    the LocalAPI socket if it's mounted (Docker on Unraid:
    /var/run/tailscale/tailscaled.sock), else the `tailscale` CLI.
@@ -11,6 +12,7 @@ Everyone reaches gifslop over a Tailscale tailnet (or the LAN), so identity come
 People can pick a nickname, kept in data/users.json against their id.
 """
 
+import email.header
 import http.client
 import ipaddress
 import json
@@ -32,6 +34,9 @@ _TS_CLI = os.environ.get("GIFSLOP_TAILSCALE_CLI") or shutil.which("tailscale") o
 )
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+# Inside Docker nobody browses from localhost: a header-less loopback request there is Tailscale's
+# userspace networking forwarding someone who used the container's plain http tailnet address.
+_IN_DOCKER = os.path.exists("/.dockerenv")
 USERS_FILE = config.data_dir / "users.json"
 
 _lock = threading.Lock()
@@ -101,6 +106,16 @@ def _client_ip(request: Request) -> str:
     return ip
 
 
+def _header_text(v: str) -> str:
+    """Tailscale serve MIME-encodes non-ASCII names (=?utf-8?q?...?=)."""
+    if "=?" not in v:
+        return v
+    try:
+        return str(email.header.make_header(email.header.decode_header(v)))
+    except (ValueError, LookupError):
+        return v
+
+
 def _load_users() -> dict:
     try:
         return json.loads(USERS_FILE.read_text("utf-8"))
@@ -114,7 +129,7 @@ def identify(request: Request) -> dict:
     ip = _client_ip(request)
     login = h.get("tailscale-user-login")
     if login:
-        who = {"id": f"ts:{login}", "name": h.get("tailscale-user-name") or login.split("@")[0],
+        who = {"id": f"ts:{login}", "name": _header_text(h.get("tailscale-user-name", "")) or login.split("@")[0],
                "via": "tailscale serve", "device": "", "pic": h.get("tailscale-user-profile-pic", "")}
     else:
         info = None
@@ -126,6 +141,10 @@ def identify(request: Request) -> dict:
         if info:
             who = {"id": f"ts:{info['login']}", "name": info["name"], "via": "tailscale", "device": info["device"],
                    "pic": info["pic"]}
+        elif ip in _LOOPBACK and _IN_DOCKER:
+            who = {"id": "tailnet", "name": "someone on the tailnet",
+                   "via": "the plain http address, which can't tell people apart (use the https:// one)",
+                   "device": "", "pic": ""}
         elif ip in _LOOPBACK:
             who = {"id": "local", "name": "this computer", "via": "localhost", "device": "", "pic": ""}
         else:

@@ -30,6 +30,7 @@ web/src/            React 18 + Vite + TypeScript, hash router (App.tsx)
   captions.ts       caption layout (mirrors render.py)
 gpu/worker.py       GPU worker (FastAPI): /track, /transcribe, /cutout; Docker, CUDA 12.8
 tools/ui-check.mjs  headless-Chrome driver for checking the UI (see the ui-check skill)
+unraid/gifslop.xml  Unraid template (Unraid 7 "Use Tailscale" + Serve on); CI publishes ghcr.io image
 ```
 
 ## Commands

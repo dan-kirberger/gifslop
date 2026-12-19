@@ -1,8 +1,8 @@
-# Example for Unraid (Compose Manager plugin) — or copy the values into an Unraid Docker template.
+# Example for Unraid's Compose Manager plugin. Most people want the template instead: unraid/gifslop.xml
 services:
   gifslop:
-    build: .
-    image: gifslop:latest
+    build: .                  # or drop this line to pull the published image
+    image: ghcr.io/dan-kirberger/gifslop:latest
     container_name: gifslop
     restart: unless-stopped
     user: "99:100"            # Unraid nobody:users
