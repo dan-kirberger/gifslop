@@ -64,8 +64,9 @@ screen and recent errors to `data/debug/<id>.json` and copies the id; opening
 
 ## Deploy on Unraid
 
-CI publishes the image to `ghcr.io/dan-kirberger/gifslop` (`:latest` from main, `:1.2.3` from
-`v1.2.3` tags). [unraid/gifslop.xml](unraid/gifslop.xml) is a ready-made Unraid template:
+CI publishes the image to `ghcr.io/dan-kirberger/gifslop` on every push to main (PRs only build
+it), tagged `:latest`, a UTC date-time version like `:2026.12.19-1717`, and `:sha-<commit>`.
+[unraid/gifslop.xml](unraid/gifslop.xml) is a ready-made Unraid template:
 
 1. On the Unraid box (terminal or SSH):
    ```sh
@@ -93,6 +94,13 @@ plain http tailnet address (`http://gifslop:8000`) can't be told apart, and the 
 | Web UI port | `8765` → `8000` | LAN access |
 | Intel iGPU | `/dev/dri` | speeds up HDR / Dolby Vision previews; remove if absent |
 | GPU worker URL / token | — | see [GPU worker](#gpu-worker-optional) |
+
+**Updating:** Unraid's Docker tab shows *apply update* when `:latest` has moved on. The
+version (same date-time as the image tag) is next to the gifslop logo, hover it for the
+commit; it's also the first line of the container log. After an update the app says
+"updated from X → Y" once, with a *What changed* link to the commits in between. To pin or
+roll back, set the template's Repository to a dated tag, e.g.
+`ghcr.io/dan-kirberger/gifslop:2026.12.19-1717`.
 
 Without the template: [docker-compose.yml](docker-compose.yml) (Compose Manager plugin) has the
 same mounts; there, mount the host's `tailscaled.sock` to tell people apart instead.

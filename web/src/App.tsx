@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Me } from "./api";
+import { api, type Me, type Status, type VersionInfo } from "./api";
 import Browse from "./Browse";
 import { DebugButton, DebugRestore } from "./Debug";
 import Editor from "./Editor";
@@ -73,12 +73,14 @@ export default function App() {
 
   // offer a reload when the UI has been rebuilt since this page loaded
   const [stale, setStale] = useState(false);
+  const [ver, setVer] = useState<VersionInfo | null>(null);
   useEffect(() => {
     let first: string | null = null;
     const check = () =>
       fetch("/api/status")
         .then((r) => r.json())
-        .then((st: { webBuild?: string }) => {
+        .then((st: Status) => {
+          if (first == null && st.version) setVer(st.version);
           if (!st.webBuild) return;
           if (first == null) first = st.webBuild;
           else if (st.webBuild !== first) setStale(true);
@@ -97,11 +99,13 @@ export default function App() {
           <span className="muted small">(your clip is saved)</span>
         </div>
       )}
+      {ver && !stale && <UpdatedNote v={ver} />}
       <header className="topbar">
         <a className="brand" href="#/">
           <img src="/icon.svg" alt="" width={24} height={24} />
           gifslop
         </a>
+        {ver && <VersionTag v={ver} />}
         <nav>
           <a className={route.name === "browse" || route.name === "edit" ? "active" : ""} href="#/">
             Library
@@ -150,5 +154,52 @@ function MeChip() {
     >
       👤 {me.name}
     </button>
+  );
+}
+
+function builtAt(v: VersionInfo): string {
+  const d = v.built ? new Date(v.built) : null;
+  return d && !isNaN(+d) ? d.toLocaleString() : "";
+}
+
+/** Which build this is; links to its commit. */
+function VersionTag({ v }: { v: VersionInfo }) {
+  const when = builtAt(v);
+  const title =
+    v.version === "dev"
+      ? "Running from a local checkout (not a published image)"
+      : `Version ${v.version} (UTC build time${when ? `, ${when} your time` : ""}) · commit ${v.commit}. Same as the Docker image tag.`;
+  const link = v.repo && v.commit ? `${v.repo}/commit/${v.commit}` : undefined;
+  return (
+    <a className="version-tag" href={link} target="_blank" rel="noreferrer" title={title}>
+      {v.version}
+    </a>
+  );
+}
+
+/** After an upgrade: "updated from X to Y · what changed", once per browser per version. */
+function UpdatedNote({ v }: { v: VersionInfo }) {
+  const key = "seen-version";
+  const [seen, setSeen] = useState(() => localStorage.getItem(key));
+  const recent = v.since != null && Date.now() / 1000 - v.since < 14 * 86400;
+  if (!v.previous || !recent || seen === v.version || v.version === "dev") return null;
+  const dismiss = () => {
+    localStorage.setItem(key, v.version);
+    setSeen(v.version);
+  };
+  return (
+    <div className="update-banner">
+      <span>
+        gifslop was updated: <b>{v.previous.version || v.previous.commit || "older build"}</b> → <b>{v.version}</b>
+      </span>
+      {v.changes && (
+        <a href={v.changes} target="_blank" rel="noreferrer" onClick={dismiss}>
+          What changed ↗
+        </a>
+      )}
+      <button className="link small" onClick={dismiss} title="Dismiss">
+        ✕
+      </button>
+    </div>
   );
 }

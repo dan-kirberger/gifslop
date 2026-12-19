@@ -149,7 +149,16 @@ export type Track = {
 };
 
 export type GpuStatus = { configured: boolean; ok: boolean; gpu?: string; error?: string };
-export type Status = { gifski: boolean; vulkan: boolean; gpu: GpuStatus };
+export type VersionInfo = {
+  version: string; // UTC build date-time, e.g. 2026.12.19-1717 (= image tag), or "dev"
+  commit: string;
+  built: string;
+  repo: string;
+  previous: { version: string; commit: string } | null;
+  since: number | null; // when this version first started here
+  changes: string; // link to what changed since `previous`
+};
+export type Status = { gifski: boolean; vulkan: boolean; gpu: GpuStatus; webBuild?: string; version?: VersionInfo };
 
 export type Aspect = "source" | "1:1" | "9:16" | "16:9" | "4:3";
 

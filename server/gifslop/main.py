@@ -12,13 +12,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import assets, debug, gpu, jobs, library, media, render, who
+from . import assets, debug, gpu, jobs, library, media, render, version, who
 from . import search as finder
 from .config import FONT_PATH, config
 
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    version.note_startup()
+    print(f"gifslop {version.VERSION} ({version.COMMIT[:7] or 'local'})", flush=True)
     media.prune_cache(float(os.environ.get("GIFSLOP_CACHE_GB", "20")))
     finder.refresh(force=True)  # index shows/episodes in the background
     yield
@@ -85,6 +87,7 @@ def status():
         "tonemap": config.tonemap,
         "gpu": gpu.health(),
         "webBuild": _web_build(),
+        "version": version.info(),
     }
 
 

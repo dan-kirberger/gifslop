@@ -37,6 +37,16 @@ ENV GIFSLOP_MEDIA_ROOT=/media \
     GIFSLOP_FFMPEG=/usr/lib/jellyfin-ffmpeg/ffmpeg \
     GIFSLOP_FFPROBE=/usr/lib/jellyfin-ffmpeg/ffprobe \
     PYTHONUNBUFFERED=1
+# Build identity (CI passes these; shown in the app and the container log). Last, so they
+# don't invalidate the layers above.
+ARG GIFSLOP_VERSION=dev
+ARG GIFSLOP_COMMIT=
+ARG GIFSLOP_BUILT=
+ARG GIFSLOP_REPO=
+ENV GIFSLOP_VERSION=${GIFSLOP_VERSION} \
+    GIFSLOP_COMMIT=${GIFSLOP_COMMIT} \
+    GIFSLOP_BUILT=${GIFSLOP_BUILT} \
+    GIFSLOP_REPO=${GIFSLOP_REPO}
 VOLUME /data
 EXPOSE 8000
 CMD ["uvicorn", "gifslop.main:app", "--host", "0.0.0.0", "--port", "8000"]

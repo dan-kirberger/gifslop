@@ -181,6 +181,16 @@ input[type="color"] {
   font-weight: 700;
   font-size: 16px;
 }
+.version-tag {
+  margin-left: -4px;
+  font-size: 11px;
+  color: var(--muted, #8b8b93);
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+}
+.version-tag:hover {
+  color: var(--text);
+}
 .topbar nav {
   display: flex;
   gap: 4px;
