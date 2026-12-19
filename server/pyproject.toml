@@ -1,0 +1,39 @@
+[project]
+name = "gifslop"
+version = "0.1.0"
+description = "Scrub your video library, cut clips, make GIFs and memes."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pillow>=11.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["gifslop"]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 130
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+  "E501",  # long lines are fine here; readability over wrapping
+  "B904",  # `raise HTTPException(...)` inside except is the FastAPI idiom
+  "B905",  # zip() over equal-length sequences by construction
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

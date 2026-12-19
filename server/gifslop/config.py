@@ -1,0 +1,51 @@
+"""Runtime configuration, all from environment variables (GIFSLOP_*)."""
+
+import os
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(f"GIFSLOP_{name}", default)
+
+
+@dataclass(frozen=True)
+class Config:
+    # Root of the (read-only) media mount. In Docker: /media. On a dev box: e.g. V:/
+    media_root: Path = field(default_factory=lambda: Path(_env("MEDIA_ROOT", "/media")))
+    # Writable dir for caches (thumbnails, proxies) and exports.
+    data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", "./data")))
+    # Comma-separated top-level folders of media_root to expose. Empty = all.
+    libraries: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            s.strip() for s in _env("LIBRARIES", "").split(",") if s.strip()
+        )
+    )
+    ffmpeg: str = field(default_factory=lambda: _env("FFMPEG", shutil.which("ffmpeg") or "ffmpeg"))
+    ffprobe: str = field(default_factory=lambda: _env("FFPROBE", shutil.which("ffprobe") or "ffprobe"))
+    gifski: str | None = field(default_factory=lambda: _env("GIFSKI") or shutil.which("gifski"))
+    # HDR/Dolby Vision handling: auto | libplacebo | zscale | none
+    tonemap: str = field(default_factory=lambda: _env("TONEMAP", "auto"))
+    # Optional decode acceleration passed to ffmpeg as -hwaccel <value> (e.g. qsv, cuda).
+    hwaccel: str = field(default_factory=lambda: _env("HWACCEL", ""))
+    # Max concurrent ffmpeg jobs for previews/thumbnails.
+    workers: int = field(default_factory=lambda: int(_env("WORKERS", "4")))
+    # Optional GPU worker (gpu/ folder) for tracking, transcription and cutouts.
+    gpu_url: str = field(default_factory=lambda: _env("GPU_URL", ""))
+    gpu_token: str = field(default_factory=lambda: _env("GPU_TOKEN", ""))
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.data_dir / "cache"
+
+    @property
+    def exports_dir(self) -> Path:
+        return self.data_dir / "exports"
+
+
+config = Config()
+config.cache_dir.mkdir(parents=True, exist_ok=True)
+config.exports_dir.mkdir(parents=True, exist_ok=True)
+
+FONT_PATH = Path(__file__).parent / "fonts" / "Anton-Regular.ttf"

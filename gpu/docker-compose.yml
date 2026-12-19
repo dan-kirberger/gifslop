@@ -1,0 +1,25 @@
+# Run on the gaming rig (Docker Desktop + NVIDIA GPU):  docker compose up -d --build
+# The gifslop app then points GIFSLOP_GPU_URL at http://<this machine>:8770 with the same token.
+services:
+  gifslop-gpu:
+    build: .
+    image: gifslop-gpu
+    container_name: gifslop-gpu
+    restart: unless-stopped
+    ports:
+      - "8770:8770"
+    environment:
+      GIFSLOP_GPU_TOKEN: ${GIFSLOP_GPU_TOKEN:?set GIFSLOP_GPU_TOKEN in gpu/.env}
+      GIFSLOP_GPU_IDLE: "600"   # seconds before models are unloaded to free VRAM
+    volumes:
+      - gifslop-models:/models  # downloaded model weights (~5 GB)
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  gifslop-models:

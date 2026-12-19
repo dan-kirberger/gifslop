@@ -1,0 +1,22 @@
+# Example for Unraid (Compose Manager plugin) — or copy the values into an Unraid Docker template.
+services:
+  gifslop:
+    build: .
+    image: gifslop:latest
+    container_name: gifslop
+    restart: unless-stopped
+    user: "99:100"            # Unraid nobody:users
+    ports:
+      - "8765:8000"
+    environment:
+      GIFSLOP_LIBRARIES: "TV,Movies"
+      GIFSLOP_CACHE_GB: "30"   # thumbnails/previews cache cap
+      TZ: America/Chicago
+    volumes:
+      - /mnt/user/vault:/media:ro
+      - /mnt/user/appdata/gifslop:/data
+      # Who's who without logins: lets gifslop ask the host's Tailscale (Unraid plugin) which
+      # tailnet user/device a request comes from. Leave out and people show up by IP address.
+      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
+    devices:
+      - /dev/dri:/dev/dri      # Intel iGPU: hardware Vulkan for HDR/Dolby Vision previews
