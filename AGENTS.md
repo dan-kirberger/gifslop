@@ -3,7 +3,7 @@
 gifslop is a self-hosted web app: browse a TV/movie library, scrub to a scene, cut a clip,
 meme it up (timed captions, photo stickers that follow a face through the shot), export GIF/MP4.
 It runs as a Docker container on an Unraid box and is used over a Tailscale tailnet, by a few
-friends, from desktops and phones. An optional GPU worker (`gpu/`) on a gaming PC with an RTX
+friends, from desktops and phones. An optional GPU worker ([workhorse](https://github.com/dan-kirberger/workhorse), its own repo) on a gaming PC with an RTX
 5090 does object following (SAM 2.1), speech-to-captions (Whisper) and background removal.
 
 `README.md` is the user-facing overview, `PLAN.md` the design notes and phase history. Read the
@@ -28,7 +28,6 @@ web/src/            React 18 + Vite + TypeScript, hash router (App.tsx)
   Viewer.tsx        video/still + canvas overlay, sticker handles, "aim" box-picking mode
   layers.ts         sticker transform math: keyframes, following, nudges, smoothing (+ tests)
   captions.ts       caption layout (mirrors render.py)
-gpu/worker.py       GPU worker (FastAPI): /track, /transcribe, /cutout; Docker, CUDA 12.8
 tools/ui-check.mjs  headless-Chrome driver for checking the UI (see the ui-check skill)
 unraid/gifslop.xml  Unraid template (Unraid 7 "Use Tailscale" + Serve on); CI publishes ghcr.io image
 ```
@@ -37,7 +36,7 @@ unraid/gifslop.xml  Unraid template (Unraid 7 "Use Tailscale" + Serve on); CI pu
 
 ```sh
 # server
-cd server && uv sync && uv run pytest -q && uv run ruff check gifslop tests ../gpu/worker.py
+cd server && uv sync && uv run pytest -q && uv run ruff check gifslop tests
 ./dev.sh                       # dev server on :8000 (env: GIFSLOP_MEDIA_ROOT, …; see README)
 # web
 cd web && npm ci && npm run typecheck && npm test && npm run build   # build → web/dist, served by :8000
@@ -48,7 +47,7 @@ CI (`.github/workflows/ci.yml`) runs exactly these plus a Docker build. Keep it 
 
 Skills with step-by-step recipes live in `.claude/skills/` (any agent can read them):
 `run-gifslop` (start/restart servers), `ui-check` (look at the UI headlessly),
-`debug-report` (diagnose a user's 🐞 snapshot or complaint), `gpu-worker`.
+`debug-report` (diagnose a user's 🐞 snapshot or complaint).
 
 ## How the owner wants it built
 
@@ -83,5 +82,5 @@ Skills with step-by-step recipes live in `.claude/skills/` (any agent can read t
 
 - Don't touch real user data in `data/` (stickers are photos of real people; exports; users.json)
   beyond what a task needs. Delete only artifacts you created (test exports, test stickers).
-- Don't commit secrets (`gpu/.env` holds the worker token) or anything under `data/`.
+- Don't commit secrets (the GPU worker token) or anything under `data/`.
 - Don't add a login system; identity comes from Tailscale (see `who.py`).

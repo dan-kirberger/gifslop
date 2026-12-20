@@ -116,26 +116,20 @@ same mounts; there, mount the host's `tailscaled.sock` to tell people apart inst
 | `GIFSLOP_TONEMAP` | `auto` | `auto`/`libplacebo`/`zscale`/`none` for HDR sources |
 | `GIFSLOP_HWACCEL` | — | ffmpeg `-hwaccel` value, e.g. `qsv` |
 | `GIFSLOP_WORKERS` | `4` | concurrent ffmpeg jobs for previews |
-| `GIFSLOP_GPU_URL` | — | GPU worker, e.g. `http://gaming-pc:8770` (Tailscale name works) |
-| `GIFSLOP_GPU_TOKEN` | — | must match the worker's token |
+| `GIFSLOP_GPU_URL` | — | GPU worker ([workhorse](https://github.com/dan-kirberger/workhorse)), e.g. `http://192.168.1.50:8770` |
+| `GIFSLOP_GPU_TOKEN` | — | the worker's `WORKHORSE_TOKEN` |
 | `GIFSLOP_TAILSCALE_SOCKET` | `/var/run/tailscale/tailscaled.sock` | Tailscale LocalAPI socket used to tell users apart (falls back to the `tailscale` CLI, then IPs) |
 
 ## GPU worker (optional)
 
-Tracking, transcription (Whisper large-v3-turbo) and background removal (BiRefNet) run on a
-PC with an NVIDIA GPU via [gpu/](gpu/). Object tracking is SAM 2.1 masks plus optical flow
-inside the mask for rotation. With Docker Desktop and the NVIDIA driver installed:
+Object tracking (SAM 2.1 masks plus optical flow for rotation), transcription (Whisper
+large-v3-turbo) and background removal (BiRefNet) run on a PC with an NVIDIA GPU, using
+[workhorse](https://github.com/dan-kirberger/workhorse), which lives in its own repo (see its
+README for the desktop setup) and pauses itself while someone is gaming.
 
-```sh
-cd gpu
-echo "GIFSLOP_GPU_TOKEN=$(openssl rand -hex 24)" > .env
-docker compose up -d --build        # serves :8770, first use downloads ~5 GB of models
-```
-
-Then set `GIFSLOP_GPU_URL` / `GIFSLOP_GPU_TOKEN` on the app. Models unload after 10 idle
-minutes (`GIFSLOP_GPU_IDLE`), so the VRAM is free for games. If the PC is off, the app
-still works; the GPU buttons just grey out. Windows may need an inbound firewall rule for
-TCP 8770 if the app runs on another machine.
+Then set `GIFSLOP_GPU_URL` (e.g. `http://192.168.1.50:8770`) and `GIFSLOP_GPU_TOKEN` (the
+worker's `WORKHORSE_TOKEN`) on the app. If the PC is off or busy, the app still works; the GPU
+buttons grey out or say why.
 
 ## Development (Windows rig)
 
@@ -146,19 +140,19 @@ cd web && npm install && npm run build   # or `npm run dev` on :5173 with /api p
 cd server && ./dev.sh                    # API + built UI on :8000, media from V:\
 ```
 
-`dev.sh` points `GIFSLOP_MEDIA_ROOT` at the mapped `V:` share and, if `gpu/.env` exists,
-uses the local GPU worker on `:8770`; override with env vars.
+`dev.sh` points `GIFSLOP_MEDIA_ROOT` at the mapped `V:` share and, if a workhorse checkout
+sits next to this repo (`../workhorse/.env`), uses that GPU worker on `:8770`; override with env vars.
 
 Tests and lint (CI runs the same, plus a Docker build):
 
 ```sh
-cd server && uv run pytest -q && uv run ruff check gifslop tests ../gpu/worker.py
+cd server && uv run pytest -q && uv run ruff check gifslop tests
 cd web && npm run typecheck && npm test
 ```
 
 Working with a coding agent? See [AGENTS.md](AGENTS.md) and the recipes in
 [`.claude/skills/`](.claude/skills) (run the app, check the UI headlessly with
-`tools/ui-check.mjs`, diagnose 🐞 reports, the GPU worker).
+`tools/ui-check.mjs`, diagnose 🐞 reports).
 
 ### Layout
 
@@ -172,5 +166,4 @@ server/gifslop/   FastAPI app
   gpu.py          client for the GPU worker (frame/audio extraction, tracking jobs)
 web/src/          React UI (Viewer, Timeline, Editor, Exports)
   layers.ts       sticker transforms incl. tracked motion (export bakes it to keyframes)
-gpu/worker.py     GPU worker: /track (SAM 2.1 + LK), /transcribe (Whisper), /cutout (BiRefNet)
 ```

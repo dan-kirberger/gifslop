@@ -27,7 +27,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
       - run: uv sync --locked
-      - run: uv run ruff check gifslop tests ../gpu/worker.py
+      - run: uv run ruff check gifslop tests
       - run: uv run pytest -q
 
   web:
@@ -47,17 +47,6 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-
-  gpu-worker:
-    name: GPU worker (syntax)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      # the worker needs CUDA + ~5 GB of models, so CI only checks that it compiles
-      - run: python -m py_compile gpu/worker.py
 
   docker:
     # Builds on every run. Pushes to main publish ghcr.io/<owner>/gifslop as :latest, a date-time

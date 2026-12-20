@@ -11,9 +11,9 @@ fi
 export GIFSLOP_MEDIA_ROOT="${GIFSLOP_MEDIA_ROOT:-V:/}"
 export GIFSLOP_LIBRARIES="${GIFSLOP_LIBRARIES:-TV,Movies}"
 export GIFSLOP_DATA_DIR="${GIFSLOP_DATA_DIR:-../data}"
-# GPU worker on this same machine (gpu/docker-compose.yml); its token lives in gpu/.env
-if [ -f ../gpu/.env ]; then
+# GPU worker (github.com/dan-kirberger/workhorse) on this same machine, checked out next to this repo
+if [ -f ../../workhorse/.env ]; then
   export GIFSLOP_GPU_URL="${GIFSLOP_GPU_URL:-http://localhost:8770}"
-  export GIFSLOP_GPU_TOKEN="${GIFSLOP_GPU_TOKEN:-$(sed -n 's/^GIFSLOP_GPU_TOKEN=//p' ../gpu/.env)}"
+  export GIFSLOP_GPU_TOKEN="${GIFSLOP_GPU_TOKEN:-$(sed -n 's/^WORKHORSE_TOKEN=//p' ../../workhorse/.env | tr -d '\r')}"
 fi
 exec uv run uvicorn gifslop.main:app --host 0.0.0.0 --port "${PORT:-8000}" "$@"

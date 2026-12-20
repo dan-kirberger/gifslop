@@ -31,7 +31,7 @@ class Config:
     hwaccel: str = field(default_factory=lambda: _env("HWACCEL", ""))
     # Max concurrent ffmpeg jobs for previews/thumbnails.
     workers: int = field(default_factory=lambda: int(_env("WORKERS", "4")))
-    # Optional GPU worker (gpu/ folder) for tracking, transcription and cutouts.
+    # Optional GPU worker (github.com/dan-kirberger/workhorse) for tracking, transcription and cutouts.
     gpu_url: str = field(default_factory=lambda: _env("GPU_URL", ""))
     gpu_token: str = field(default_factory=lambda: _env("GPU_TOKEN", ""))
 
