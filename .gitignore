@@ -3,6 +3,4 @@ __pycache__/
 .venv/
 node_modules/
 web/dist/
-gpu/.env
-gpu/build.log
 web/tsconfig.tsbuildinfo

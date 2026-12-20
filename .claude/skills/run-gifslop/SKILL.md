@@ -46,6 +46,6 @@ The search index builds in the background at startup (~5 s for ~13k files on a n
 
 ## GPU worker
 
-Separate container on the GPU machine: `cd gpu && docker compose up -d --build`, health at
-`curl localhost:8770/health`. `dev.sh` picks up `gpu/.env` automatically. See the
-`gpu-worker` skill.
+Lives in its own repo, [workhorse](https://github.com/dan-kirberger/workhorse) (Docker on the GPU PC, port 8770). Health:
+`curl localhost:8770/health`. `dev.sh` picks up the token from `../workhorse/.env` if that
+checkout sits next to this one.

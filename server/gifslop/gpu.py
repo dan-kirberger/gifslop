@@ -1,4 +1,4 @@
-"""Client for the optional GPU worker (gpu/worker.py): object tracking, speech-to-text, cutouts.
+"""Client for the optional GPU worker (github.com/dan-kirberger/workhorse): object tracking, speech-to-text, cutouts.
 
 The worker usually lives on another machine (a gaming PC), so it can be asleep or busy; every
 call here fails with a readable GPUError instead of hanging the app."""
@@ -46,10 +46,14 @@ def _call(method: str, route: str, body: bytes | None = None, params: dict | Non
             return r.read()
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
+        busy = None
         try:
-            detail = json.loads(detail).get("detail", detail)
-        except ValueError:
+            err = json.loads(detail)
+            detail, busy = err.get("detail", detail), err.get("busy")
+        except (ValueError, AttributeError):
             pass
+        if busy:  # paused / someone's gaming / no VRAM: the worker's message is already for people
+            raise GPUError(str(detail)) from None
         raise GPUError(f"GPU worker: {detail}") from None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
         reason = getattr(e, "reason", e)
@@ -69,7 +73,9 @@ def health() -> dict:
             return _health["value"]
         try:
             h = json.loads(_call("GET", "/health", timeout=3))
-            value = {"configured": True, "ok": bool(h.get("ok")), "gpu": h.get("gpu"), "loaded": h.get("loaded", [])}
+            value = {"configured": True, "ok": bool(h.get("ok")), "gpu": h.get("gpu"), "loaded": h.get("loaded", []),
+                     # workhorse: what it can do and whether it's paused/gaming right now
+                     "capabilities": h.get("capabilities"), "state": h.get("state"), "version": h.get("version")}
         except GPUError as e:
             value = {"configured": True, "ok": False, "error": str(e)}
         _health.update(at=time.monotonic(), value=value)
