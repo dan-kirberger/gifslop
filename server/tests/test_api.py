@@ -97,7 +97,127 @@ def test_sticker_versions_share_a_group():
     listed = {x["id"]: x for x in client.get("/api/assets").json()}
     assert listed[b["id"]]["group"] == a["id"] and listed[b["id"]]["name"] == "pal"
     assert listed[b["id"]]["variant"] == "cut out"
+    assert listed[a["id"]]["kind"] == "free" and listed[a["id"]]["face_box"] is None
     img = client.get(f"/api/assets/{a['id']}.png")
     assert img.status_code == 200 and img.headers["content-type"] == "image/png"
     client.delete(f"/api/assets/{a['id']}", params={"group": "true"})
     assert not [x for x in client.get("/api/assets").json() if x["group"] == a["id"]]
+
+
+def test_sticker_kind_guess_and_update(monkeypatch):
+    from gifslop import assets
+
+    # Large detected face -> guesses kind="face" and stores face_box
+    monkeypatch.setattr(assets, "detect_face", lambda _im: [0.15, 0.1, 0.85, 0.8])
+    a = client.post("/api/assets", params={"name": "face-pic"}, content=png()).json()
+    assert a["kind"] == "face" and a["face_box"] == [0.15, 0.1, 0.85, 0.8]
+
+    # Explicit kind overrides guess; sibling variation keeps its own kind
+    b = client.post("/api/assets", params={"name": "ignored", "group": a["id"], "variant": "full", "kind": "body"}, content=png()).json()
+    assert b["kind"] == "body" and b["group"] == a["id"]
+
+    # Invalid kind rejected
+    assert client.post("/api/assets", params={"name": "bad", "kind": "nope"}, content=png()).status_code == 400
+
+    # Patch kind on one variation doesn't alter sibling
+    patched = client.patch(f"/api/assets/{b['id']}", params={"kind": "free"}).json()
+    assert patched["kind"] == "free"
+    listed = {x["id"]: x for x in client.get("/api/assets").json()}
+    assert listed[a["id"]]["kind"] == "face" and listed[b["id"]]["kind"] == "free"
+
+    # Patch via JSON body updates face_box and name (name updates whole group)
+    patched2 = client.patch(f"/api/assets/{a['id']}", json={"name": "renamed", "face_box": [0.2, 0.2, 0.8, 0.8]}).json()
+    assert patched2["name"] == "renamed" and patched2["face_box"] == [0.2, 0.2, 0.8, 0.8]
+    listed2 = {x["id"]: x for x in client.get("/api/assets").json()}
+    assert listed2[b["id"]]["name"] == "renamed"
+
+    client.delete(f"/api/assets/{a['id']}", params={"group": "true"})
+
+
+def test_legacy_asset_defaults_to_free():
+    from gifslop import assets
+
+    legacy_id = "111122223333"
+    (assets._dir() / f"{legacy_id}.png").write_bytes(png())
+    (assets._dir() / f"{legacy_id}.json").write_text(
+        json.dumps({"id": legacy_id, "name": "old", "width": 40, "height": 30, "created": 1.0}),
+        encoding="utf-8",
+    )
+    try:
+        listed = {x["id"]: x for x in client.get("/api/assets").json()}
+        assert listed[legacy_id]["kind"] == "free"
+        assert listed[legacy_id]["face_box"] is None
+    finally:
+        client.delete(f"/api/assets/{legacy_id}")
+
+
+def test_regions_offline_cached_and_recovery(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from gifslop import gpu, media
+
+    video_path = "TV/The Simpsons/Season 4/The Simpsons - S04E01 - Kamp Krusty.mkv"
+    fake_info = media.MediaInfo(
+        key="deadbeef1234", duration=60.0, fps=24.0, width=640, height=480,
+        dar=4 / 3, codec="h264", hdr=False, dv_profile=None, interlaced=False,
+        has_audio=False, tonemap="none",
+    )
+    frame_file = tmp_path / "frame.jpg"
+    Image.new("RGB", (320, 240), (80, 90, 100)).save(frame_file, "JPEG")
+
+    monkeypatch.setattr(media, "probe", lambda _p: fake_info)
+    monkeypatch.setattr(media, "frame", lambda _p, _info, _t, _w: frame_file)
+    gpu.clear_regions_cache()
+
+    # 1) Without GPU configured -> graceful ok=False
+    r0 = client.get("/api/regions", params={"path": video_path, "t": 10.0})
+    assert r0.status_code == 200
+    d0 = r0.json()
+    assert d0["ok"] is False and d0["faces"] == [] and d0["people"] == [] and d0["reason"]
+
+    # 2) Mock file configured -> returns mocked regions
+    mock_file = tmp_path / "regions.json"
+    mock_file.write_text(json.dumps({
+        "faces": [{"box": [0.2, 0.1, 0.4, 0.35], "score": 0.94}],
+        "people": [{"box": [0.15, 0.1, 0.5, 0.9], "score": 0.88}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(gpu, "config", replace(config, regions_mock=str(mock_file)))
+    r_mock = client.get("/api/regions", params={"path": video_path, "t": 10.0}).json()
+    assert r_mock["ok"] is True and len(r_mock["faces"]) == 1 and len(r_mock["people"]) == 1
+
+    # 3) Live GPU worker: busy error is NOT cached; subsequent success IS cached per (path, t)
+    monkeypatch.setattr(gpu, "config", replace(config, gpu_url="http://gpu.test:8770", regions_mock=""))
+    calls = {"n": 0, "busy": True}
+
+    def fake_detect(_jpg: bytes):
+        calls["n"] += 1
+        if calls["busy"]:
+            raise gpu.GPUError("GPU paused: someone is gaming")
+        return {
+            "faces": [{"box": [0.3, 0.2, 0.5, 0.45], "score": 0.95}],
+            "people": [{"box": [0.25, 0.15, 0.6, 0.95], "score": 0.91}],
+        }
+
+    monkeypatch.setattr(gpu, "detect", fake_detect)
+    r_busy = client.get("/api/regions", params={"path": video_path, "t": 12.0}).json()
+    assert r_busy["ok"] is False and "gaming" in r_busy["reason"] and calls["n"] == 1
+
+    calls["busy"] = False
+    r_ok1 = client.get("/api/regions", params={"path": video_path, "t": 12.0}).json()
+    assert r_ok1["ok"] is True and r_ok1["faces"][0]["box"] == [0.3, 0.2, 0.5, 0.45] and calls["n"] == 2
+
+    # Same frame (within half-frame quantization) hits cache -> detect NOT called again
+    r_ok2 = client.get("/api/regions", params={"path": video_path, "t": 12.005}).json()
+    assert r_ok2["ok"] is True and calls["n"] == 2
+
+    # Different frame calls detect again
+    r_ok3 = client.get("/api/regions", params={"path": video_path, "t": 15.0}).json()
+    assert r_ok3["ok"] is True and calls["n"] == 3
+
+    # Memory cache cleared -> disk cache still serves without calling detect
+    gpu.clear_regions_cache()
+    r_disk = client.get("/api/regions", params={"path": video_path, "t": 12.0}).json()
+    assert r_disk["ok"] is True and calls["n"] == 3
+
+    # Bad path rejected
+    assert client.get("/api/regions", params={"path": "../../etc/passwd", "t": 1.0}).status_code == 400

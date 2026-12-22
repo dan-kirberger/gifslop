@@ -1,6 +1,28 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { isActive, urls, type Caption, type ExportSettings, type Keyframe, type Layer, type MediaInfo } from "./api";
-import { drawLayers, drawSelection, hitLayer, keyAt, transformAt, type LayerGeom } from "./layers";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  isActive,
+  urls,
+  type Caption,
+  type ExportSettings,
+  type Keyframe,
+  type Layer,
+  type MediaInfo,
+  type Region,
+  type StickerKind,
+} from "./api";
+import {
+  drawLayers,
+  drawSelection,
+  findSnapTarget,
+  hitLayer,
+  hitRegion,
+  keyAt,
+  snapTransform,
+  stickerAnchor,
+  transformAt,
+  type LayerGeom,
+  type SnapTarget,
+} from "./layers";
 import { drawCaptions, loadCaptionFont, type CaptionBox } from "./captions";
 
 export const CHUNK = 30; // seconds per preview proxy chunk; shot detection uses the same chunks
@@ -48,6 +70,14 @@ type Props = {
   aim?: Aim | null;
   /** what the selected sticker is following right now (source fractions x0,y0,x1,y1) */
   trackBox?: number[] | null;
+  /** detected faces & people on the current frame (when a face/body sticker is selected & paused) */
+  regions?: { faces: Region[]; people: Region[] } | null;
+  /** snapping context for the selected sticker */
+  snapInfo?: { layerId: string; kind: StickerKind; faceBox?: number[] | null; imgAspect: number; flipped: boolean } | null;
+  /** called when a face/body sticker snaps onto a detected region */
+  onSnapLayer?: (id: string, target: SnapTarget, patch: Pick<Keyframe, "x" | "y" | "scale">) => void;
+  /** floating offer bar shown over the bottom of the frame (e.g. one-click Follow after snap) */
+  snapBar?: ReactNode;
 };
 
 export type AimTarget = { box?: number[]; point?: number[] };
@@ -178,12 +208,22 @@ export default function Viewer(props: Props) {
 
   const geomsRef = useRef<LayerGeom[]>([]);
   const [imgTick, setImgTick] = useState(0);
+  const [hoverSnap, setHoverSnap] = useState<SnapTarget | null>(null);
   const activeKey = props.layers.filter((l) => isActive(l, t)).map((l) => l.id).join(",");
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const layers = useMemo(() => props.layers.filter((l) => isActive(l, t)), [props.layers, activeKey]);
   const layerT = layers.some((l) => (l.animate && l.keyframes.length > 1) || l.tracks?.length || l.flips?.length) ? t : 0;
   const selLayer = layers.find((l) => l.id === selectedCaption);
   const selKeyed = !!selLayer && selLayer.animate && !!keyAt(selLayer, t, info.fps);
+
+  useEffect(() => {
+    setHoverSnap(null);
+  }, [props.regions, props.snapInfo?.layerId, props.snapInfo?.kind, mode]);
+
+  const hoverKey = hoverSnap ? `${hoverSnap.kind}:${hoverSnap.box.join(",")}` : "";
+  const regionsKey = props.regions
+    ? `${props.regions.faces.map((r) => r.box.join(",")).join("|")};${props.regions.people.map((r) => r.box.join(",")).join("|")}`
+    : "";
 
   useEffect(() => {
     const c = canvasRef.current;
@@ -196,12 +236,17 @@ export default function Viewer(props: Props) {
     ctx.clearRect(0, 0, cropPx.w, cropPx.h);
     geomsRef.current = drawLayers(ctx, layers, propsRef.current.t, cropPx.w, cropPx.h, crop, () => setImgTick((n) => n + 1));
     boxesRef.current = drawCaptions(ctx, visible, cropPx.w, cropPx.h, selectedCaption);
+    const regs = propsRef.current.regions;
+    const si = propsRef.current.snapInfo;
+    if (regs && si && (si.kind === "face" || si.kind === "body") && !propsRef.current.aim) {
+      drawRegions(ctx, regs, si.kind, hoverSnap, crop, cropPx.w, cropPx.h);
+    }
     const tb = propsRef.current.trackBox;
     if (tb) drawTrackBox(ctx, tb, crop, cropPx.w, cropPx.h);
     const g = geomsRef.current.find((x) => x.id === selectedCaption);
     if (g) drawSelection(ctx, g, selKeyed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, layers, layerT, cropPx.w, cropPx.h, crop.x, crop.y, selectedCaption, selKeyed, fontLoaded, imgTick, props.trackBox?.join(",")]);
+  }, [visible, layers, layerT, cropPx.w, cropPx.h, crop.x, crop.y, selectedCaption, selKeyed, fontLoaded, imgTick, props.trackBox?.join(","), regionsKey, props.snapInfo?.kind, hoverKey, !!props.aim]);
 
   // ---- aim mode: drag a box around the thing to follow
   const aim = props.aim;
@@ -235,7 +280,7 @@ export default function Viewer(props: Props) {
 
   type Drag =
     | { kind: "caption"; id: string; dx: number; dy: number }
-    | { kind: "move" | "scale" | "rotate"; id: string; px: number; py: number; kf: Keyframe; g: LayerGeom };
+    | { kind: "move" | "scale" | "rotate"; id: string; px: number; py: number; kf: Keyframe; g: LayerGeom; snapTarget?: SnapTarget | null };
   const drag = useRef<Drag | null>(null);
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -263,6 +308,18 @@ export default function Viewer(props: Props) {
     // 3) stickers, topmost first
     const g = [...geomsRef.current].reverse().find((x) => hitLayer(x, px, py));
     if (g) return startLayerDrag(g, "move");
+    // 4) clicking a detected region outline snaps the selected face/body sticker straight onto it
+    const si = props.snapInfo;
+    if (si && si.kind !== "free" && props.regions && props.onSnapLayer && selLayer && selLayer.id === si.layerId) {
+      const reg = hitRegion(px, py, r.width, r.height, si.kind, props.regions, crop);
+      if (reg) {
+        const cur = transformAt(selLayer, t, crop);
+        const patch = snapTransform(reg, crop, si.imgAspect, { faceBox: si.faceBox, flipped: si.flipped, rotation: cur.rotation });
+        props.onSnapLayer(si.layerId, reg, patch);
+        setHoverSnap(null);
+        return;
+      }
+    }
     props.onSelectCaption(null);
   };
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -271,11 +328,14 @@ export default function Viewer(props: Props) {
     const px = e.clientX - r.left;
     const py = e.clientY - r.top;
     if (!d) {
-      // cursor hints
+      // cursor hints + hover highlight on clickable snap regions
       const sel = geomsRef.current.find((g) => g.id === selectedCaption);
       const h = sel && hitLayer(sel, px, py);
       const over = h || geomsRef.current.some((g) => hitLayer(g, px, py)) || boxesRef.current.some((b) => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h);
-      e.currentTarget.style.cursor = h === "rotate" ? "grab" : h === "scale" ? "nwse-resize" : over ? "move" : "default";
+      const si = props.snapInfo;
+      const reg = !over && si && si.kind !== "free" && props.regions ? hitRegion(px, py, r.width, r.height, si.kind, props.regions, crop) : null;
+      setHoverSnap((prev) => (prev?.box === reg?.box && prev?.kind === reg?.kind ? prev : reg));
+      e.currentTarget.style.cursor = h === "rotate" ? "grab" : h === "scale" ? "nwse-resize" : over ? "move" : reg ? "pointer" : "default";
       return;
     }
     if (d.kind === "caption") {
@@ -283,7 +343,19 @@ export default function Viewer(props: Props) {
       const y = Math.min(1, Math.max(0, (py - d.dy) / r.height));
       props.onMoveCaption(d.id, x, y);
     } else if (d.kind === "move") {
-      props.onLayerChange(d.id, { x: d.kf.x + (px - d.px) / r.width, y: d.kf.y + (py - d.py) / r.height });
+      const nx = d.kf.x + (px - d.px) / r.width;
+      const ny = d.kf.y + (py - d.py) / r.height;
+      props.onLayerChange(d.id, { x: nx, y: ny });
+      const si = props.snapInfo;
+      if (si && si.layerId === d.id && si.kind !== "free" && props.regions && !e.altKey) {
+        const anchor = stickerAnchor({ ...d.kf, x: nx, y: ny }, si.imgAspect, crop, si.kind, si.faceBox, si.flipped);
+        const target = findSnapTarget(anchor, si.kind, props.regions, crop);
+        d.snapTarget = target;
+        setHoverSnap((prev) => (prev?.box === target?.box && prev?.kind === target?.kind ? prev : target));
+      } else {
+        d.snapTarget = null;
+        setHoverSnap(null);
+      }
     } else if (d.kind === "scale") {
       const d0 = Math.hypot(d.px - d.g.cx, d.py - d.g.cy) || 1;
       const d1 = Math.hypot(px - d.g.cx, py - d.g.cy);
@@ -296,7 +368,20 @@ export default function Viewer(props: Props) {
       props.onLayerChange(d.id, { rotation: ((rot + 540) % 360) - 180 });
     }
   };
-  const endDrag = () => (drag.current = null);
+  const finishDrag = (commit: boolean) => {
+    const d = drag.current;
+    drag.current = null;
+    setHoverSnap(null);
+    if (commit && d?.kind === "move" && d.snapTarget && props.snapInfo?.layerId === d.id && props.onSnapLayer) {
+      const si = props.snapInfo;
+      const patch = snapTransform(d.snapTarget, crop, si.imgAspect, {
+        faceBox: si.faceBox,
+        flipped: si.flipped,
+        rotation: d.kf.rotation,
+      });
+      props.onSnapLayer(d.id, d.snapTarget, patch);
+    }
+  };
 
   // ---- thumbnail placeholder for instant scrubbing feedback
   const i = Math.min(lay.count - 1, Math.max(0, Math.floor(t / lay.interval)));
@@ -338,10 +423,12 @@ export default function Viewer(props: Props) {
             style={{ width: "100%", height: "100%", opacity: aim ? 0.3 : 1 }}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
-            onPointerUp={endDrag}
-            onPointerCancel={endDrag}
+            onPointerUp={() => finishDrag(true)}
+            onPointerCancel={() => finishDrag(false)}
+            onPointerLeave={() => !drag.current && setHoverSnap(null)}
           />
         </div>
+        {!aim && props.snapBar}
         {aim && (
           <div className="aim" onPointerDown={aimDown} onPointerMove={aimMove} onPointerUp={aimUp} onPointerCancel={() => setAimRect(null)}>
             {aimRect && (
@@ -373,6 +460,56 @@ export default function Viewer(props: Props) {
       </div>
     </div>
   );
+}
+
+/** Outlines of detected faces (cyan) and people (emerald) for snapping face/body stickers. */
+function drawRegions(
+  ctx: CanvasRenderingContext2D,
+  regions: { faces: Region[]; people: Region[] },
+  activeKind: "face" | "body",
+  hovered: SnapTarget | null,
+  crop: { x: number; y: number; w: number; h: number },
+  W: number,
+  H: number,
+) {
+  const drawGroup = (list: Region[], kind: "face" | "body", color: string, rgb: string) => {
+    const primary = kind === activeKind;
+    for (const r of list) {
+      const [u0, v0, u1, v1] = r.box;
+      const x0 = ((u0 - crop.x) / crop.w) * W;
+      const y0 = ((v0 - crop.y) / crop.h) * H;
+      const w = ((u1 - u0) / crop.w) * W;
+      const h = ((v1 - v0) / crop.h) * H;
+      if (x0 + w < 0 || x0 > W || y0 + h < 0 || y0 > H) continue;
+      const isHot = !!hovered && hovered.kind === kind && hovered.box.every((v, i) => v === r.box[i]);
+      ctx.save();
+      if (isHot) {
+        ctx.fillStyle = `rgba(${rgb}, 0.2)`;
+        ctx.fillRect(x0, y0, w, h);
+      }
+      ctx.lineWidth = isHot ? 2.5 : primary ? 1.75 : 1.25;
+      ctx.setLineDash(isHot ? [] : [6, 4]);
+      ctx.strokeStyle = `rgba(0,0,0,${isHot ? 0.75 : primary ? 0.55 : 0.3})`;
+      ctx.strokeRect(x0 + 1, y0 + 1, w, h);
+      ctx.strokeStyle = isHot ? color : `rgba(${rgb}, ${primary ? 0.9 : 0.42})`;
+      ctx.strokeRect(x0, y0, w, h);
+      ctx.setLineDash([]);
+      if (isHot || primary) {
+        ctx.font = "600 11px system-ui, sans-serif";
+        const label = isHot ? `snap ${kind}` : kind === "face" ? "face" : "person";
+        const tw = ctx.measureText(label).width + 8;
+        const ly = y0 > 17 ? y0 - 17 : y0 + 2;
+        ctx.fillStyle = isHot ? color : `rgba(${rgb}, 0.85)`;
+        ctx.fillRect(x0, ly, tw, 15);
+        ctx.fillStyle = "#0b1116";
+        ctx.fillText(label, x0 + 4, ly + 11);
+      }
+      ctx.restore();
+    }
+  };
+  // Draw people first so face boxes nested inside people remain cleanly legible on top.
+  drawGroup(regions.people, "body", "#4ade80", "74, 222, 128");
+  drawGroup(regions.faces, "face", "#38bdf8", "56, 189, 248");
 }
 
 /** Dashed outline around the followed object, so it's obvious what a sticker is riding on. */
