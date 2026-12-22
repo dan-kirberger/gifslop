@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, gpuStatus, urls, type Asset, type GpuStatus } from "./api";
+import { api, gpuStatus, urls, type Asset, type GpuStatus, type StickerKind } from "./api";
 
 type Shape = "oval" | "circle" | "square" | "whole";
+type KindChoice = "" | StickerKind;
+const KINDS: { id: KindChoice; label: string; title: string }[] = [
+  { id: "", label: "Auto", title: "Guess automatically (picks Face if a face fills the sticker, otherwise Free)" },
+  { id: "face", label: "Face", title: "Snaps onto detected faces in the video (face-to-face alignment)" },
+  { id: "body", label: "Body", title: "Snaps onto detected people, fitted to their height" },
+  { id: "free", label: "Free", title: "No snapping — place anywhere by hand" },
+];
 const SHAPES: { id: Shape; label: string }[] = [
   { id: "oval", label: "Oval head" },
   { id: "circle", label: "Circle" },
@@ -70,6 +77,7 @@ export default function StickerMaker({
   const [useCut, setUseCut] = useState(false);
   const img = useCut && cut ? cut.img : photo;
   const [shape, setShape] = useState<Shape>("oval");
+  const [kind, setKind] = useState<KindChoice>("");
   const [outline, setOutline] = useState(0.025);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -257,7 +265,7 @@ export default function StickerMaker({
       }
       const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
       if (!blob) throw new Error("couldn't render the sticker");
-      const a = await api.uploadAsset(name.trim() || "sticker", blob, groupId ?? "", describe());
+      const a = await api.uploadAsset(name.trim() || "sticker", blob, groupId ?? "", describe(), kind);
       setGroupId(a.group);
       // keep the originals so more versions can be made later from the library
       if (!stored.current.photo && fileBlob.current) {
@@ -371,6 +379,16 @@ export default function StickerMaker({
                 {OUTLINES.map((o) => (
                   <button key={o.id} className={outline === o.id ? "active" : ""} onClick={() => setOutline(o.id)}>
                     {o.label}
+                  </button>
+                ))}
+              </div>
+            </label>
+            <label className="block">
+              Snaps to
+              <div className="seg">
+                {KINDS.map((k) => (
+                  <button key={k.id || "auto"} className={kind === k.id ? "active" : ""} title={k.title} onClick={() => setKind(k.id)}>
+                    {k.label}
                   </button>
                 ))}
               </div>

@@ -258,6 +258,15 @@ async def cutout(request: Request):
     return Response(png, media_type="image/png")
 
 
+@app.get("/api/regions")
+async def get_regions(path: str, t: float):
+    """Detected face and person regions on frame (path, t), cached per frame."""
+    _media(path)
+    from starlette.concurrency import run_in_threadpool
+
+    return await run_in_threadpool(gpu.regions, path, t)
+
+
 @app.get("/api/jobs/{job_id}")
 def job_status(job_id: str):
     job = jobs.get(job_id)
@@ -367,10 +376,10 @@ def list_assets():
 
 
 @app.post("/api/assets")
-async def upload_asset(request: Request, name: str = "sticker", group: str = "", variant: str = ""):
+async def upload_asset(request: Request, name: str = "sticker", group: str = "", variant: str = "", kind: str = ""):
     """Body: the image bytes (PNG with transparency from the browser's cut-out tool).
     `group`: id of an existing sticker this is another variation of."""
-    return assets.save(await request.body(), name, group, variant)
+    return assets.save(await request.body(), name, group, variant, kind=kind)
 
 
 @app.put("/api/assets/{asset_id}/source/{kind}")
@@ -391,8 +400,24 @@ def asset_image(asset_id: str):
 
 
 @app.patch("/api/assets/{asset_id}")
-def rename_asset(asset_id: str, name: str):
-    return assets.rename(asset_id, name)
+async def update_asset(asset_id: str, request: Request, name: str | None = None, kind: str | None = None):
+    body = {}
+    if (request.headers.get("content-type") or "").startswith("application/json"):
+        raw = await request.body()
+        if raw:
+            try:
+                parsed = await request.json()
+                if isinstance(parsed, dict):
+                    body = parsed
+            except ValueError:
+                raise HTTPException(400, "invalid JSON")
+    if name is None and "name" in body:
+        name = body["name"]
+    if kind is None and "kind" in body:
+        kind = body["kind"]
+    face_box = body.get("face_box") if "face_box" in body else None
+    clear_fb = "face_box" in body and body["face_box"] is None
+    return assets.update(asset_id, name=name, kind=kind, face_box=face_box, clear_face_box=clear_fb)
 
 
 @app.delete("/api/assets/{asset_id}")

@@ -69,6 +69,8 @@ export type Segments = { cuts: number[]; pauses: [number, number][]; segments: [
 
 export const isActive = (c: { start?: number | null; end?: number | null }, t: number) => c.start == null || c.end == null || (t >= c.start - 1e-3 && t < c.end);
 
+export type StickerKind = "face" | "body" | "free";
+
 export type Asset = {
   id: string;
   /** variations of one photo share a group (the first variation's id) */
@@ -79,6 +81,19 @@ export type Asset = {
   height: number;
   created: number;
   sources: ("photo" | "cutout")[]; // originals kept for making more variations
+  /** how this sticker snaps onto detected regions ("free" = no snapping, default for older stickers) */
+  kind?: StickerKind;
+  /** [x0, y0, x1, y1] fractions of the face inside the sticker image (for face-to-face alignment) */
+  face_box?: number[] | null;
+};
+
+export type Region = { box: [number, number, number, number]; score: number };
+export type RegionsResponse = {
+  ok: boolean;
+  t: number;
+  faces: Region[];
+  people: Region[];
+  reason?: string;
 };
 
 /** Stickers grouped by photo, newest group first, variations oldest first. */
@@ -264,14 +279,25 @@ export const api = {
       body: JSON.stringify(body),
     }),
   assets: () => json<Asset[]>("/api/assets"),
-  uploadAsset: (name: string, blob: Blob, group = "", variant = "") =>
-    json<Asset>(`/api/assets?${q({ name, group, variant })}`, { method: "POST", headers: { "content-type": "image/png" }, body: blob }),
+  uploadAsset: (name: string, blob: Blob, group = "", variant = "", kind: StickerKind | "" = "") =>
+    json<Asset>(`/api/assets?${q(kind ? { name, group, variant, kind } : { name, group, variant })}`, {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: blob,
+    }),
   putAssetSource: (id: string, kind: "photo" | "cutout", blob: Blob) =>
     json(`/api/assets/${id}/source/${kind}`, { method: "PUT", body: blob }),
   renameAsset: (id: string, name: string) => json<Asset>(`/api/assets/${id}?${q({ name })}`, { method: "PATCH" }),
+  updateAsset: (id: string, patch: { name?: string; kind?: StickerKind; face_box?: number[] | null }) =>
+    json<Asset>(`/api/assets/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(patch),
+    }),
   deleteAsset: (id: string, wholeGroup = false) => json(`/api/assets/${id}?${q({ group: String(wholeGroup) })}`, { method: "DELETE" }),
   job: <R = ExportMeta>(id: string) => json<Job<R>>(`/api/jobs/${id}`),
   status: () => json<Status>("/api/status"),
+  regions: (path: string, t: number) => json<RegionsResponse>(`/api/regions?${q({ path, t: t.toFixed(3) })}`),
   track: (body: { path: string; start: number; end: number; ref_t: number; box?: number[]; point?: number[]; raw?: boolean }) =>
     json<Job<Track>>("/api/track", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
   transcribe: (path: string, start: number, end: number) =>

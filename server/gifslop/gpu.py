@@ -54,6 +54,8 @@ def _call(method: str, route: str, body: bytes | None = None, params: dict | Non
             pass
         if busy:  # paused / someone's gaming / no VRAM: the worker's message is already for people
             raise GPUError(str(detail)) from None
+        if e.code == 404 and route == "/detect":
+            raise GPUError("GPU worker doesn't support region detection yet") from None
         raise GPUError(f"GPU worker: {detail}") from None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
         reason = getattr(e, "reason", e)
@@ -157,3 +159,129 @@ def transcribe(path: str, start: float, end: float, language: str = "") -> dict:
 
 def cutout(image: bytes) -> bytes:
     return _call("POST", "/cutout", image, timeout=300)
+
+
+# ------------------------------------------------------------------------------------ regions (detect)
+
+
+REGION_W = 960
+_REGIONS_CACHE_MAX = 256
+_regions_cache: dict[tuple[str, int], dict] = {}
+_regions_locks: dict[tuple[str, int], threading.Lock] = {}
+_regions_guard = threading.Lock()
+
+
+def clear_regions_cache() -> None:
+    """Clear the in-memory region detection cache (for tests)."""
+    with _regions_guard:
+        _regions_cache.clear()
+        _regions_locks.clear()
+
+
+def _regions_lock(key: tuple[str, int]) -> threading.Lock:
+    with _regions_guard:
+        lock = _regions_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _regions_locks[key] = lock
+        return lock
+
+
+def _norm_regions(raw: object) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        box = item.get("box")
+        if not isinstance(box, list) or len(box) != 4:
+            continue
+        try:
+            coords = [round(max(0.0, min(1.0, float(v))), 5) for v in box]
+        except (TypeError, ValueError):
+            continue
+        if coords[2] <= coords[0] or coords[3] <= coords[1]:
+            continue
+        try:
+            score = round(float(item.get("score", 1.0)), 4)
+        except (TypeError, ValueError):
+            score = 1.0
+        out.append({"box": coords, "score": score})
+    return out
+
+
+def detect(image: bytes) -> dict:
+    """Detect faces and people in one frame image via workhorse POST /detect."""
+    res = json.loads(_call("POST", "/detect", image, ctype="image/jpeg", timeout=15))
+    return {"faces": _norm_regions(res.get("faces")), "people": _norm_regions(res.get("people"))}
+
+
+def _load_mock_regions(path: str, t: float) -> dict | None:
+    if not config.regions_mock:
+        return None
+    p = Path(config.regions_mock)
+    if not p.is_file():
+        return None
+    data = json.loads(p.read_text(encoding="utf-8"))
+    return {"ok": True, "t": t, "faces": _norm_regions(data.get("faces")), "people": _norm_regions(data.get("people"))}
+
+
+def regions(path: str, t: float) -> dict:
+    """Detected face & person regions at frame (path, t), cached per frame.
+
+    Degrades gracefully (ok=False + human-readable reason) when workhorse is unconfigured,
+    offline, paused, gaming, or doesn't support /detect yet. Failed calls are never cached."""
+    src = resolve(path)
+    info = media.probe(src)
+    fps = info.fps or 24.0
+    t_clamped = min(max(0.0, t), max(0.0, info.duration - 0.05))
+    tf = round(t_clamped * fps) / fps
+    t_ms = int(round(tf * 1000))
+
+    mocked = _load_mock_regions(path, tf)
+    if mocked is not None and not config.gpu_url:
+        return mocked
+
+    if not config.gpu_url:
+        return {"ok": False, "t": tf, "faces": [], "people": [], "reason": "No GPU worker configured"}
+
+    key = (info.key, t_ms)
+    with _regions_guard:
+        hit = _regions_cache.get(key)
+        if hit is not None:
+            return hit
+
+    cache_file = config.cache_dir / info.key / f"regions_v1_{t_ms}.json"
+    with _regions_lock(key):
+        with _regions_guard:
+            hit = _regions_cache.get(key)
+            if hit is not None:
+                return hit
+
+        if cache_file.exists():
+            try:
+                saved = json.loads(cache_file.read_text(encoding="utf-8"))
+                result = {"ok": True, "t": tf, "faces": _norm_regions(saved.get("faces")), "people": _norm_regions(saved.get("people"))}
+                with _regions_guard:
+                    if len(_regions_cache) >= _REGIONS_CACHE_MAX:
+                        _regions_cache.pop(next(iter(_regions_cache)))
+                    _regions_cache[key] = result
+                return result
+            except (OSError, ValueError):
+                pass
+
+        try:
+            jpg = media.frame(src, info, tf, REGION_W).read_bytes()
+            detected = detect(jpg)
+        except (GPUError, media.FFmpegError, OSError) as e:
+            return {"ok": False, "t": tf, "faces": [], "people": [], "reason": str(e)}
+
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps(detected), encoding="utf-8")
+        result = {"ok": True, "t": tf, **detected}
+        with _regions_guard:
+            if len(_regions_cache) >= _REGIONS_CACHE_MAX:
+                _regions_cache.pop(next(iter(_regions_cache)))
+            _regions_cache[key] = result
+        return result

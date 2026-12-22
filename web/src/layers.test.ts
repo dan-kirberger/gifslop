@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { Keyframe, Layer, Track, TrackFrame } from "./api";
 import {
   baseAt,
+  findSnapTarget,
   flipAt,
   hiddenSpans,
+  hitRegion,
   insertTrack,
   layerVisible,
   normalizeLayer,
@@ -11,6 +13,8 @@ import {
   segHi,
   segLo,
   segmentAt,
+  snapTransform,
+  stickerAnchor,
   trackFrames,
   transformAt,
   untrack,
@@ -145,5 +149,80 @@ describe("old saves", () => {
     expect(l.track).toBeUndefined();
     expect(l.tracks).toHaveLength(1);
     expect(l.tracks![0].place!.x).toBe(0.2);
+  });
+});
+
+describe("region snapping", () => {
+  const regions = {
+    faces: [
+      { box: [0.2, 0.15, 0.35, 0.4] as [number, number, number, number], score: 0.95 },
+      { box: [0.65, 0.2, 0.8, 0.42] as [number, number, number, number], score: 0.9 },
+    ],
+    people: [{ box: [0.15, 0.12, 0.42, 0.92] as [number, number, number, number], score: 0.92 }],
+  };
+
+  it("never snaps free stickers and picks the nearest matching region for face/body", () => {
+    expect(findSnapTarget({ x: 0.275, y: 0.275 }, "free", regions, FULL)).toBeNull();
+    const faceHit = findSnapTarget({ x: 0.28, y: 0.28 }, "face", regions, FULL);
+    expect(faceHit?.kind).toBe("face");
+    expect(faceHit?.box).toEqual(regions.faces[0].box);
+
+    const far = findSnapTarget({ x: 0.95, y: 0.95 }, "face", regions, FULL);
+    expect(far).toBeNull();
+
+    const bodyHit = findSnapTarget({ x: 0.3, y: 0.55 }, "body", regions, FULL);
+    expect(bodyHit?.kind).toBe("body");
+    expect(bodyHit?.box).toEqual(regions.people[0].box);
+
+    expect(hitRegion(275, 275, 1000, 1000, "face", regions, FULL)?.box).toEqual(regions.faces[0].box);
+    expect(hitRegion(275, 275, 1000, 1000, "free", regions, FULL)).toBeNull();
+  });
+
+  it("aligns a face sticker's internal face_box (including flipped) onto the target face", () => {
+    const target = { kind: "face" as const, box: [0.2, 0.15, 0.35, 0.4] as [number, number, number, number], score: 0.95 };
+    // Sticker with hair/neck so face sits off-centre: x in [0.1, 0.7], y in [0.1, 0.6]
+    const faceBox = [0.1, 0.1, 0.7, 0.6];
+    const placed = snapTransform(target, FULL, 0.8, { faceBox, flipped: false, rotation: 0 });
+    const anchor = stickerAnchor({ ...placed, rotation: 0 }, 0.8, FULL, "face", faceBox, false);
+    expect(anchor.x).toBeCloseTo(0.275, 6);
+    expect(anchor.y).toBeCloseTo(0.275, 6);
+    // Sticker face height covers target face height (0.25)
+    expect(placed.scale * (faceBox[3] - faceBox[1])).toBeGreaterThanOrEqual(0.25);
+
+    // Flipped mirrors face_box horizontally, so anchor still lands on the target face centre
+    const placedFlip = snapTransform(target, FULL, 0.8, { faceBox, flipped: true, rotation: 15 });
+    const anchorFlip = stickerAnchor({ ...placedFlip, rotation: 15 }, 0.8, FULL, "face", faceBox, true);
+    expect(anchorFlip.x).toBeCloseTo(0.275, 6);
+    expect(anchorFlip.y).toBeCloseTo(0.275, 6);
+    expect(placedFlip.x).not.toBeCloseTo(placed.x, 3);
+  });
+
+  it("fits a body sticker to the person's height and accounts for output crop", () => {
+    const target = { kind: "body" as const, box: [0.2, 0.1, 0.5, 0.9] as [number, number, number, number], score: 0.9 };
+    const placed = snapTransform(target, SQUARE, 0.6);
+    // Person box height is 0.8 in full frame, SQUARE has h=1 -> scale = 0.8
+    expect(placed.scale).toBeCloseTo(0.8, 6);
+    // Source centre x=0.35 -> in SQUARE (x=0.125, w=0.75): (0.35 - 0.125) / 0.75 = 0.3
+    expect(placed.x).toBeCloseTo(0.3, 6);
+    expect(placed.y).toBeCloseTo(0.5, 6);
+  });
+
+  it("snapping while a follow is active goes through untrack() and stays attached to the tracked object", () => {
+    const tr = track(10, 20);
+    const l = layer({ tracks: [tr] });
+    const tSnap = 11.0;
+    const target = { kind: "face" as const, box: [0.45, 0.25, 0.6, 0.45] as [number, number, number, number], score: 0.95 };
+    const snapped = snapTransform(target, FULL, 0.8, { faceBox: [0.15, 0.15, 0.85, 0.75] });
+    const seg = segmentAt(l, tSnap)!;
+    const cur = transformAt(l, tSnap, FULL);
+    const placed = untrack(seg, tSnap, FULL, { ...cur, ...snapped });
+    const updated = layer({ tracks: [withPlacement(seg, tSnap, placed, 10)] });
+    const shownNow = transformAt(updated, tSnap, FULL);
+    expect(shownNow.x).toBeCloseTo(snapped.x, 6);
+    expect(shownNow.y).toBeCloseTo(snapped.y, 6);
+    expect(shownNow.scale).toBeCloseTo(snapped.scale, 6);
+    // And on a later frame it continues moving with the tracked object
+    const shownLater = transformAt(updated, 11.5, FULL);
+    expect(shownLater.x).toBeGreaterThan(shownNow.x);
   });
 });

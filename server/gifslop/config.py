@@ -36,6 +36,10 @@ class Config:
     gpu_token: str = field(default_factory=lambda: _env("GPU_TOKEN", ""))
     # Maximum size (MB) accepted for user-uploaded videos and GIFs.
     max_upload_mb: int = field(default_factory=lambda: max(1, int(_env("MAX_UPLOAD_MB", "250"))))
+    # Optional OpenCV YuNet ONNX model for CPU face detection inside sticker images.
+    yunet_model: str = field(default_factory=lambda: _env("YUNET_MODEL", ""))
+    # Optional JSON file returning mocked {faces, people} regions for /api/regions without a GPU worker.
+    regions_mock: str = field(default_factory=lambda: _env("REGIONS_MOCK", ""))
 
     @property
     def cache_dir(self) -> Path:
