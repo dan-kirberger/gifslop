@@ -1,22 +1,46 @@
 """Tests for user-uploaded videos and animated GIFs."""
 
 import io
+import shutil
 import subprocess
 import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from gifslop import uploads
+from gifslop import media, uploads
 from gifslop.config import config
 from gifslop.main import app
 
 client = TestClient(app)
 ALICE = {"tailscale-user-login": "alice@example.com", "tailscale-user-name": "Alice"}
 BOB = {"tailscale-user-login": "bob@example.com", "tailscale-user-name": "Bob"}
+
+_HAS_FFMPEG = bool(shutil.which(config.ffmpeg) and shutil.which(config.ffprobe))
+needs_ffmpeg = pytest.mark.skipif(not _HAS_FFMPEG, reason="ffmpeg/ffprobe not installed")
+
+
+def _fake_info(p: Path, **overrides) -> media.MediaInfo:
+    base = dict(
+        key=media.file_key(p),
+        duration=3.0,
+        fps=15.0,
+        width=320,
+        height=240,
+        dar=320 / 240,
+        codec="h264",
+        hdr=False,
+        dv_profile=None,
+        interlaced=False,
+        has_audio=True,
+        tonemap="none",
+    )
+    base.update(overrides)
+    return media.MediaInfo(**base)
 
 
 def _make_mp4(duration: float = 2.0) -> bytes:
@@ -74,6 +98,125 @@ def _wait_export(job_id: str) -> dict:
     raise AssertionError("export timed out")
 
 
+# --------------------------------------------------------------------------- pure-Python tests (no ffmpeg needed)
+
+
+def test_upload_lifecycle_and_ownership(monkeypatch):
+    monkeypatch.setattr(media, "probe", lambda p: _fake_info(p, duration=4.5, width=480, height=270))
+
+    res = client.post(
+        "/api/uploads",
+        params={"filename": "My Vacation Clip.mp4"},
+        content=b"fake-video-bytes",
+        headers={**ALICE, "content-type": "video/mp4"},
+    )
+    assert res.status_code == 200, res.text
+    up = res.json()
+    assert up["path"].startswith("_uploads/")
+    assert up["name"] == "My Vacation Clip.mp4"
+    assert up["title"] == "My Vacation Clip"
+    assert up["duration"] == 4.5
+    assert up["mine"] is True
+
+    # Listed for both Alice (mine=True) and Bob (mine=False)
+    alice_list = [u for u in client.get("/api/uploads", headers=ALICE).json() if u["id"] == up["id"]]
+    bob_list = [u for u in client.get("/api/uploads", headers=BOB).json() if u["id"] == up["id"]]
+    assert len(alice_list) == 1 and alice_list[0]["mine"] is True
+    assert len(bob_list) == 1 and bob_list[0]["mine"] is False
+
+    # /api/media/info resolves `_uploads/...` and uses the friendly filename + 0.5s thumb interval
+    info = client.get("/api/media/info", params={"path": up["path"]})
+    assert info.status_code == 200
+    info_json = info.json()
+    assert info_json["name"] == "My Vacation Clip.mp4"
+    assert info_json["title"] == "My Vacation Clip"
+    assert info_json["thumbs"]["interval"] == 0.5
+
+    # Bob cannot delete Alice's upload; Alice can
+    assert client.delete(f"/api/uploads/{up['id']}", headers=BOB).status_code == 403
+    assert client.delete(f"/api/uploads/{up['id']}", headers=ALICE).json() == {"ok": True}
+    assert client.get("/api/media/info", params={"path": up["path"]}).status_code == 404
+
+
+def test_upload_validation_and_size_limit(monkeypatch):
+    # Empty body -> 400
+    r = client.post("/api/uploads", params={"filename": "empty.mp4"}, content=b"", headers=ALICE)
+    assert r.status_code == 400
+
+    # Unsupported extension -> 400
+    r = client.post(
+        "/api/uploads",
+        params={"filename": "notes.txt"},
+        content=b"hello world",
+        headers={**ALICE, "content-type": "text/plain"},
+    )
+    assert r.status_code == 400
+
+    # Corrupt bytes (probe raises FFmpegError) -> 422 and no stray temp file
+    def _fail_probe(_p):
+        raise media.FFmpegError("invalid data")
+
+    monkeypatch.setattr(media, "probe", _fail_probe)
+    r = client.post(
+        "/api/uploads",
+        params={"filename": "broken.mp4"},
+        content=b"not a real mp4 file at all",
+        headers={**ALICE, "content-type": "video/mp4"},
+    )
+    assert r.status_code == 422
+    assert not list(config.uploads_dir.glob(".tmp-*"))
+
+    # Single-frame static GIF (duration == 0) -> 422
+    monkeypatch.setattr(media, "probe", lambda p: _fake_info(p, codec="gif", duration=0.0, has_audio=False))
+    r = client.post(
+        "/api/uploads",
+        params={"filename": "still.gif"},
+        content=b"GIF89a...",
+        headers={**ALICE, "content-type": "image/gif"},
+    )
+    assert r.status_code == 422
+    assert not list(config.uploads_dir.glob(".tmp-*"))
+
+    # Exceeding configured size cap -> 413
+    monkeypatch.setattr(uploads, "config", replace(config, max_upload_mb=1))
+    r = client.post(
+        "/api/uploads",
+        params={"filename": "too_big.mp4"},
+        content=b"\x00" * (1024 * 1024 + 64),
+        headers={**ALICE, "content-type": "video/mp4"},
+    )
+    assert r.status_code == 413
+    assert not list(config.uploads_dir.glob(".tmp-*"))
+
+
+def test_gif_timing_pillow_fallback(tmp_path):
+    anim = tmp_path / "anim.gif"
+    anim.write_bytes(_make_animated_gif(80, 60, n_frames=10, duration_ms=100))
+    dur, fps = media._gif_timing(anim)
+    assert 0.9 <= dur <= 1.1
+    assert 9.0 <= fps <= 11.0
+
+    still = tmp_path / "still.gif"
+    Image.new("RGB", (64, 64), (10, 20, 30)).save(still, format="GIF")
+    assert media._gif_timing(still) == (0.0, 0.0)
+
+
+def test_upload_path_traversal_refused():
+    for bad in (
+        "_uploads/../exports/anything.gif",
+        "_uploads/../../etc/passwd",
+        "_uploads/sub/0123456789ab.mp4",
+        "_uploads/not-hex.mp4",
+        "_uploads",
+    ):
+        assert client.get("/api/media/info", params={"path": bad}).status_code == 400
+    assert client.get("/api/media/info", params={"path": "_uploads/0123456789ab.mp4"}).status_code == 404
+
+
+# --------------------------------------------------------------------------- ffmpeg integration tests
+
+
+@needs_ffmpeg
 def test_upload_mp4_full_pipeline_and_cleanup():
     raw = _make_mp4(2.0)
     res = client.post(
@@ -84,26 +227,8 @@ def test_upload_mp4_full_pipeline_and_cleanup():
     )
     assert res.status_code == 200, res.text
     up = res.json()
-    assert up["path"].startswith("_uploads/")
-    assert up["name"] == "My Vacation Clip.mp4"
-    assert up["title"] == "My Vacation Clip"
     assert up["has_audio"] is True
     assert up["duration"] >= 1.5
-    assert up["mine"] is True
-
-    # Listed for both Alice (mine=True) and Bob (mine=False)
-    alice_list = [u for u in client.get("/api/uploads", headers=ALICE).json() if u["id"] == up["id"]]
-    bob_list = [u for u in client.get("/api/uploads", headers=BOB).json() if u["id"] == up["id"]]
-    assert len(alice_list) == 1 and alice_list[0]["mine"] is True
-    assert len(bob_list) == 1 and bob_list[0]["mine"] is False
-
-    # Existing media endpoints work transparently on the uploaded path
-    info = client.get("/api/media/info", params={"path": up["path"]})
-    assert info.status_code == 200
-    info_json = info.json()
-    assert info_json["name"] == "My Vacation Clip.mp4"
-    assert info_json["title"] == "My Vacation Clip"
-    assert info_json["thumbs"]["interval"] == 0.5
 
     assert client.get("/api/media/frame", params={"path": up["path"], "t": 0.5, "w": 160}).status_code == 200
     assert client.get("/api/media/tile", params={"path": up["path"], "k": 0}).status_code == 200
@@ -120,13 +245,10 @@ def test_upload_mp4_full_pipeline_and_cleanup():
     assert done["result"]["name"].startswith("My Vacation Clip @")
     assert done["result"]["source"] == up["path"]
     client.delete(f"/api/exports/{done['result']['id']}", headers=ALICE)
-
-    # Bob cannot delete Alice's upload; Alice can
-    assert client.delete(f"/api/uploads/{up['id']}", headers=BOB).status_code == 403
-    assert client.delete(f"/api/uploads/{up['id']}", headers=ALICE).json() == {"ok": True}
-    assert client.get("/api/media/info", params={"path": up["path"]}).status_code == 404
+    client.delete(f"/api/uploads/{up['id']}", headers=ALICE)
 
 
+@needs_ffmpeg
 def test_upload_animated_gif_with_odd_dimensions_and_export():
     raw = _make_animated_gif(121, 91, n_frames=20, duration_ms=100)
     res = client.post(
@@ -171,62 +293,3 @@ def test_upload_animated_gif_with_odd_dimensions_and_export():
         client.delete(f"/api/exports/{done['result']['id']}", headers=ALICE)
 
     client.delete(f"/api/uploads/{up['id']}", headers=ALICE)
-
-
-def test_upload_validation_and_size_limit(monkeypatch):
-    # Empty body -> 400
-    r = client.post("/api/uploads", params={"filename": "empty.mp4"}, content=b"", headers=ALICE)
-    assert r.status_code == 400
-
-    # Unsupported extension -> 400
-    r = client.post(
-        "/api/uploads",
-        params={"filename": "notes.txt"},
-        content=b"hello world",
-        headers={**ALICE, "content-type": "text/plain"},
-    )
-    assert r.status_code == 400
-
-    # Corrupt bytes with .mp4 extension -> 422 and no stray temp file
-    r = client.post(
-        "/api/uploads",
-        params={"filename": "broken.mp4"},
-        content=b"not a real mp4 file at all",
-        headers={**ALICE, "content-type": "video/mp4"},
-    )
-    assert r.status_code == 422
-    assert not list(config.uploads_dir.glob(".tmp-*"))
-
-    # Single-frame static GIF -> 422 (must be animated)
-    buf = io.BytesIO()
-    Image.new("RGB", (64, 64), (10, 20, 30)).save(buf, format="GIF")
-    r = client.post(
-        "/api/uploads",
-        params={"filename": "still.gif"},
-        content=buf.getvalue(),
-        headers={**ALICE, "content-type": "image/gif"},
-    )
-    assert r.status_code == 422
-
-    # Exceeding configured size cap -> 413
-    monkeypatch.setattr(uploads, "config", replace(config, max_upload_mb=1))
-    r = client.post(
-        "/api/uploads",
-        params={"filename": "too_big.mp4"},
-        content=b"\x00" * (1024 * 1024 + 64),
-        headers={**ALICE, "content-type": "video/mp4"},
-    )
-    assert r.status_code == 413
-    assert not list(config.uploads_dir.glob(".tmp-*"))
-
-
-def test_upload_path_traversal_refused():
-    for bad in (
-        "_uploads/../exports/anything.gif",
-        "_uploads/../../etc/passwd",
-        "_uploads/sub/0123456789ab.mp4",
-        "_uploads/not-hex.mp4",
-        "_uploads",
-    ):
-        assert client.get("/api/media/info", params={"path": bad}).status_code == 400
-    assert client.get("/api/media/info", params={"path": "_uploads/0123456789ab.mp4"}).status_code == 404
