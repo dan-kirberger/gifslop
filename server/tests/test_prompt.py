@@ -223,6 +223,17 @@ def test_api_prompt_endpoint_and_disambiguation_selection():
     assert cbody["captions"] == [{"text": "hello", "position": "bottom"}]
 
 
+def test_plan_degrades_cleanly_when_ffprobe_missing(monkeypatch):
+    def _missing(_p):
+        raise FileNotFoundError("ffprobe")
+
+    monkeypatch.setattr(media, "probe", _missing)
+    plan = prompt.plan_prompt("make a gif from 0:10 to 0:18 of Kamp Krusty")
+    assert plan["source"] is not None
+    assert plan["start"] == 10.0
+    assert plan["end"] == 18.0
+
+
 def test_api_prompt_rejects_path_escape():
     res = client.post("/api/prompt", json={"prompt": "gif 0:01-0:05", "path": "../../etc/passwd"})
     assert res.status_code == 400

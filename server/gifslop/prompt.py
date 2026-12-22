@@ -430,7 +430,7 @@ def plan_prompt(prompt: str, path: str | None = None) -> dict:
                             end = _snap(end, fps)
                         if end <= start:
                             end = _snap(min(info.duration, start + 1.0 / fps), fps)
-        except media.FFmpegError:
+        except (media.FFmpegError, OSError):
             pass
 
     if start is not None and end is not None:
