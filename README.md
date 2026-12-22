@@ -12,7 +12,8 @@ on a gaming PC adds object tracking, auto-captions and background removal. See
 ## Using it
 
 1. **Library** → search (`/`) by show, movie or episode title ("kamp krusty", "simpsons
-   s04e01", or words from the plot where Kodi-style `.nfo` files exist), or browse folders.
+   s04e01", or words from the plot where Kodi-style `.nfo` files exist), browse folders, or
+   **upload your own video or animated GIF** (drag-and-drop or pick a file to edit it just like a library episode).
 2. **Scrub**: drag the thumbnail strip, scroll to zoom, Shift+scroll to pan.
 3. **Clip**: press `S` to select the whole shot under the playhead, or set `I` / `O`.
    Drag the yellow handles to trim (they snap to shot cuts).
@@ -118,6 +119,7 @@ same mounts; there, mount the host's `tailscaled.sock` to tell people apart inst
 | `GIFSLOP_WORKERS` | `4` | concurrent ffmpeg jobs for previews |
 | `GIFSLOP_GPU_URL` | — | GPU worker ([workhorse](https://github.com/dan-kirberger/workhorse)), e.g. `http://192.168.1.50:8770` |
 | `GIFSLOP_GPU_TOKEN` | — | the worker's `WORKHORSE_TOKEN` |
+| `GIFSLOP_MAX_UPLOAD_MB` | `250` | maximum file size (MB) for uploaded videos and GIFs |
 | `GIFSLOP_TAILSCALE_SOCKET` | `/var/run/tailscale/tailscaled.sock` | Tailscale LocalAPI socket used to tell users apart (falls back to the `tailscale` CLI, then IPs) |
 
 ## GPU worker (optional)

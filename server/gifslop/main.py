@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import assets, debug, gpu, jobs, library, media, render, version, who
+from . import assets, debug, gpu, jobs, library, media, render, uploads, version, who
 from . import search as finder
 from .config import FONT_PATH, config
 
@@ -86,6 +86,7 @@ def status():
         "vulkan": media.vulkan_available(),
         "tonemap": config.tonemap,
         "gpu": gpu.health(),
+        "maxUploadMb": config.max_upload_mb,
         "webBuild": _web_build(),
         "version": version.info(),
     }
@@ -115,11 +116,12 @@ def search(q: str, limit: int = 40):
 @app.get("/api/media/info")
 def media_info(path: str):
     p, info = _media(path)
+    display = uploads.display_name(path, p.name)
     return {
         **info.to_dict(),
         "path": path,
-        "name": p.name,
-        **library.parse_name(p.name),
+        "name": display,
+        **library.parse_name(display),
         "thumbs": media.thumb_layout(info),
     }
 
@@ -325,6 +327,34 @@ def remove_export(export_id: str, request: Request):
     if owner is not None and owner != me_["id"]:
         raise HTTPException(403, "only the person who made it can delete it")
     render.delete_export(export_id)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- uploaded clips
+
+
+@app.get("/api/uploads")
+def list_uploads(request: Request):
+    return uploads.list_uploads(who.identify(request)["id"])
+
+
+@app.post("/api/uploads")
+async def create_upload(request: Request, filename: str = ""):
+    """Stream raw video/GIF bytes in the body; returns the saved upload record with `path`."""
+    owner = who.identify(request)
+    return await uploads.save_request(request, filename, owner)
+
+
+@app.delete("/api/uploads/{upload_id}")
+def remove_upload(upload_id: str, request: Request):
+    meta = uploads.load_upload(upload_id)
+    if not meta:
+        raise HTTPException(404, "upload not found")
+    me_ = who.identify(request)
+    owner = (meta.get("owner") or {}).get("id")
+    if owner is not None and owner != me_["id"]:
+        raise HTTPException(403, "only the person who uploaded it can delete it")
+    uploads.delete_upload(upload_id)
     return {"ok": True}
 
 

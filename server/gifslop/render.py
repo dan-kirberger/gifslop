@@ -17,7 +17,7 @@ from typing import Literal
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
 
-from . import assets, media
+from . import assets, media, uploads
 from .config import FONT_PATH, config
 from .jobs import Job
 from .library import parse_name, resolve
@@ -308,8 +308,9 @@ def export(req: ExportRequest, job: Job, owner: dict | None = None) -> dict:
                 f.close()
         shutil.rmtree(work, ignore_errors=True)
 
-    title = parse_name(src.name)
-    label = title.get("title", src.stem)
+    display = uploads.display_name(req.path, src.name)
+    title = parse_name(display)
+    label = title.get("title", Path(display).stem)
     if "season" in title:
         label = f"S{title['season']:02d}E{title['episode']:02d} {label}"
     meta = {

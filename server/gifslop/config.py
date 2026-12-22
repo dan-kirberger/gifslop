@@ -34,6 +34,8 @@ class Config:
     # Optional GPU worker (github.com/dan-kirberger/workhorse) for tracking, transcription and cutouts.
     gpu_url: str = field(default_factory=lambda: _env("GPU_URL", ""))
     gpu_token: str = field(default_factory=lambda: _env("GPU_TOKEN", ""))
+    # Maximum size (MB) accepted for user-uploaded videos and GIFs.
+    max_upload_mb: int = field(default_factory=lambda: max(1, int(_env("MAX_UPLOAD_MB", "250"))))
 
     @property
     def cache_dir(self) -> Path:
@@ -43,9 +45,14 @@ class Config:
     def exports_dir(self) -> Path:
         return self.data_dir / "exports"
 
+    @property
+    def uploads_dir(self) -> Path:
+        return self.data_dir / "uploads"
+
 
 config = Config()
 config.cache_dir.mkdir(parents=True, exist_ok=True)
 config.exports_dir.mkdir(parents=True, exist_ok=True)
+config.uploads_dir.mkdir(parents=True, exist_ok=True)
 
 FONT_PATH = Path(__file__).parent / "fonts" / "Anton-Regular.ttf"

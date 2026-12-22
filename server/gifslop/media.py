@@ -100,6 +100,47 @@ def file_key(p: Path) -> str:
 
 _probe_cache: dict[str, MediaInfo] = {}
 
+_TIME_RE = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
+
+
+def drop_probe_cache(key: str) -> None:
+    _probe_cache.pop(key, None)
+
+
+def _gif_timing(p: Path) -> tuple[float, float]:
+    """Read total duration (seconds) and average fps of an animated GIF via Pillow."""
+    try:
+        with Image.open(p) as im:
+            n = getattr(im, "n_frames", 1)
+            if n <= 1:
+                return 0.0, 0.0
+            total_ms = 0.0
+            for i in range(n):
+                im.seek(i)
+                d = im.info.get("duration", 100)
+                total_ms += d if d and d > 0 else 100
+            dur = total_ms / 1000.0
+            return dur, (n / dur if dur > 0 else 0.0)
+    except Exception:
+        return 0.0, 0.0
+
+
+def _decode_duration(p: Path) -> float:
+    """Fallback duration for streams lacking container duration (e.g. MediaRecorder WebM)."""
+    try:
+        proc = subprocess.run(
+            [config.ffmpeg, "-hide_banner", "-v", "info", "-i", str(p), "-f", "null", "-"],
+            capture_output=True,
+            timeout=30,
+        )
+        matches = _TIME_RE.findall(proc.stderr.decode(errors="replace"))
+        if not matches:
+            return 0.0
+        h, m, s = matches[-1]
+        return int(h) * 3600 + int(m) * 60 + float(s)
+    except Exception:
+        return 0.0
+
 
 def probe(p: Path) -> MediaInfo:
     key = file_key(p)
@@ -123,12 +164,29 @@ def probe(p: Path) -> MediaInfo:
     )
     if video is None:
         raise FFmpegError("no video stream")
+    codec = video.get("codec_name", "?")
     w, h = int(video["width"]), int(video["height"])
     sar = _frac(video.get("sample_aspect_ratio")) or 1.0
     fps = _frac(video.get("avg_frame_rate")) or _frac(video.get("r_frame_rate")) or 24.0
     if not 1 <= fps <= 240:
         fps = _frac(video.get("r_frame_rate")) or 24.0
     duration = float(data.get("format", {}).get("duration") or video.get("duration") or 0)
+    if codec == "gif":
+        if duration <= 0:
+            duration, gif_fps = _gif_timing(p)
+            if gif_fps > 0:
+                fps = gif_fps
+        elif fps > 50 or not 1 <= fps <= 60:
+            # GIF timebase is 1/100s; ffprobe sometimes reports 100fps for variable-delay GIFs.
+            nb = int(video.get("nb_frames") or 0)
+            if nb > 1:
+                fps = max(1.0, min(60.0, nb / duration))
+            else:
+                _, gif_fps = _gif_timing(p)
+                if gif_fps > 0:
+                    fps = max(1.0, min(60.0, gif_fps))
+    elif duration <= 0 and codec not in ("png", "mjpeg", "webp", "bmp", "tiff"):
+        duration = _decode_duration(p)
     dv = None
     for sd in video.get("side_data_list", []) or []:
         if "dv_profile" in sd:
@@ -141,7 +199,7 @@ def probe(p: Path) -> MediaInfo:
         width=w,
         height=h,
         dar=(w * sar) / h,
-        codec=video.get("codec_name", "?"),
+        codec=codec,
         hdr=hdr,
         dv_profile=dv,
         interlaced=video.get("field_order") in ("tt", "bb", "tb", "bt"),
@@ -224,7 +282,8 @@ def size_for_width(info: MediaInfo, w: int) -> tuple[int, int]:
 
 
 def thumb_layout(info: MediaInfo) -> dict:
-    interval = max(2.0, math.ceil(info.duration / 500 * 2) / 2)  # ~500 thumbs max, 0.5s steps
+    base = 0.5 if info.duration <= 25 else 2.0
+    interval = max(base, math.ceil(info.duration / 500 * 2) / 2)  # ~500 thumbs max, 0.5s steps
     count = max(1, math.ceil(info.duration / interval))
     tw, th = size_for_width(info, THUMB_W)
     per = TILE_COLS * TILE_ROWS
@@ -275,7 +334,9 @@ def _grab_keyframe(p: Path, t: float, dst: Path) -> bool:
 def _thumb(p: Path, info: MediaInfo, t: float, w: int, h: int) -> Image.Image:
     """Fallback: decode one thumb directly."""
     try:
-        out = run([config.ffmpeg, "-v", "error", *input_args(info), "-ss", f"{t:.3f}", "-skip_frame", "nokey",
+        # GIFs use delta frames where skipping non-keyframes drops everything after frame 0.
+        skip = [] if info.codec == "gif" else ["-skip_frame", "nokey"]
+        out = run([config.ffmpeg, "-v", "error", *input_args(info), "-ss", f"{t:.3f}", *skip,
                    "-i", str(p), "-frames:v", "1", "-an", "-sn", "-dn", "-vf", scale_chain(info, w, h),
                    "-f", "image2pipe", "-c:v", "png", "-"], slot=False).stdout
         return Image.open(io.BytesIO(out)).convert("RGB")
@@ -325,7 +386,7 @@ def tile(p: Path, info: MediaInfo, k: int) -> Path:
 
     def produce(tmp: Path):
         with _ffmpeg_slots:
-            thumbs = _thumbs_batched(p, info, times, tw, th)
+            thumbs = None if info.codec == "gif" else _thumbs_batched(p, info, times, tw, th)
             if thumbs is None:
                 thumbs = list(_thumb_pool.map(lambda t: _thumb(p, info, t, tw, th), times))
         sheet = Image.new("RGB", (tw * TILE_COLS, th * TILE_ROWS), (0, 0, 0))

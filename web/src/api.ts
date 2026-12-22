@@ -158,7 +158,25 @@ export type VersionInfo = {
   since: number | null; // when this version first started here
   changes: string; // link to what changed since `previous`
 };
-export type Status = { gifski: boolean; vulkan: boolean; gpu: GpuStatus; webBuild?: string; version?: VersionInfo };
+export type Status = { gifski: boolean; vulkan: boolean; gpu: GpuStatus; maxUploadMb?: number; webBuild?: string; version?: VersionInfo };
+
+export type UploadItem = {
+  id: string;
+  file: string;
+  path: string;
+  name: string;
+  title: string;
+  size: number;
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  codec: string;
+  has_audio: boolean;
+  created: number;
+  owner?: { id: string; name: string } | null;
+  mine?: boolean;
+};
 
 export type Aspect = "source" | "1:1" | "9:16" | "16:9" | "4:3";
 
@@ -274,6 +292,39 @@ export const api = {
   exportDetail: (id: string) => json<ExportMeta & { clip: ClipState }>(`/api/exports/${id}`),
   updateExport: (id: string, patch: { private?: boolean; name?: string }) =>
     json(`/api/exports/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) }),
+  uploads: () => json<UploadItem[]>("/api/uploads"),
+  uploadMedia: (file: File, onProgress?: (frac: number) => void): Promise<UploadItem> =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `/api/uploads?${q({ filename: file.name })}`);
+      if (file.type) xhr.setRequestHeader("content-type", file.type);
+      xhr.upload.onprogress = (e) => {
+        if (onProgress && e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total);
+      };
+      xhr.onerror = () => reject(new Error("upload failed (network error)"));
+      xhr.onload = () => {
+        let body: unknown = null;
+        try {
+          body = JSON.parse(xhr.responseText);
+        } catch {
+          /* not json */
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(body as UploadItem);
+          return;
+        }
+        const detail = (body as { detail?: unknown } | null)?.detail;
+        const msg =
+          typeof detail === "string"
+            ? detail
+            : detail
+              ? JSON.stringify(detail)
+              : `${xhr.status} ${xhr.statusText}`;
+        reject(new Error(msg));
+      };
+      xhr.send(file);
+    }),
+  deleteUpload: (id: string) => json(`/api/uploads/${id}`, { method: "DELETE" }),
   me: () => json<Me>("/api/me"),
   setMyName: (name: string) => json<Me>("/api/me", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) }),
   deleteExport: (id: string) => json(`/api/exports/${id}`, { method: "DELETE" }),
