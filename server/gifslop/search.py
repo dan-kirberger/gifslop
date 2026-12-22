@@ -235,7 +235,7 @@ def _snippet(plot: str, words: list[str]) -> str:
     return ("…" if a else "") + s + ("…" if a + 140 < len(plot) else "")
 
 
-def search(q: str, limit: int = 40) -> list[dict]:
+def search_scored(q: str, limit: int = 40) -> list[tuple[float, dict]]:
     words = norm(q).split()
     if not words:
         return []
@@ -269,10 +269,14 @@ def search(q: str, limit: int = 40) -> list[dict]:
             hits.append((score, plot_hit, e))
     hits.sort(key=lambda h: (-h[0], natural_key(h[2]["show"] or h[2]["title"]),
                              h[2].get("season") or 0, h[2].get("episode") or 0))
-    out = []
-    for _score, plot_hit, e in hits[:limit]:
+    out: list[tuple[float, dict]] = []
+    for score, plot_hit, e in hits[:limit]:
         r = {k: v for k, v in e.items() if not k.startswith("_") and k != "plot" and v is not None}
         if plot_hit:
             r["snippet"] = _snippet(e["plot"], words)
-        out.append(r)
+        out.append((score, r))
     return out
+
+
+def search(q: str, limit: int = 40) -> list[dict]:
+    return [r for _score, r in search_scored(q, limit)]

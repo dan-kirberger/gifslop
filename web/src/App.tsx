@@ -4,11 +4,12 @@ import Browse from "./Browse";
 import { DebugButton, DebugRestore } from "./Debug";
 import Editor from "./Editor";
 import Exports from "./Exports";
+import PromptBar from "./PromptBar";
 import StickersPage from "./StickerLibrary";
 
 export type Route =
   | { name: "browse"; path: string; q?: string }
-  | { name: "edit"; path: string; t?: number; in?: number; out?: number; panel?: string; from?: string }
+  | { name: "edit"; path: string; t?: number; in?: number; out?: number; panel?: string; from?: string; prompt?: string }
   | { name: "exports"; mine?: boolean }
   | { name: "stickers" }
   | { name: "debug"; id: string };
@@ -25,7 +26,16 @@ export function parseRoute(hash: string): Route {
       const n = v == null || v === "" ? NaN : Number(v);
       return isFinite(n) && n >= 0 ? n : undefined;
     };
-    return { name: "edit", path, t: num("t"), in: num("in"), out: num("out"), panel: qs.get("panel") || undefined, from: qs.get("from") || undefined };
+    return {
+      name: "edit",
+      path,
+      t: num("t"),
+      in: num("in"),
+      out: num("out"),
+      panel: qs.get("panel") || undefined,
+      from: qs.get("from") || undefined,
+      prompt: qs.get("prompt") || undefined,
+    };
   }
   if (head === "exports") return { name: "exports", mine: new URLSearchParams(query).get("mine") === "1" };
   if (head === "stickers") return { name: "stickers" };
@@ -47,6 +57,7 @@ export function href(route: Route): string {
         route.out != null ? `out=${route.out.toFixed(3)}` : "",
         route.panel ? `panel=${route.panel}` : "",
         route.from ? `from=${route.from}` : "",
+        route.prompt ? `prompt=${encodeURIComponent(route.prompt)}` : "",
       ].filter(Boolean);
       return `#/edit/${encodeURIComponent(route.path)}${qs.length ? `?${qs.join("&")}` : ""}`;
     }
@@ -65,7 +76,7 @@ export default function App() {
     // the editor rewrites its own query (t/in/out) with replaceState; only re-route on real navigation
     const on = () => setRoute((prev) => {
       const next = parseRoute(location.hash);
-      return prev.name === "edit" && next.name === "edit" && prev.path === next.path ? prev : next;
+      return prev.name === "edit" && next.name === "edit" && prev.path === next.path && prev.prompt === next.prompt ? prev : next;
     });
     addEventListener("hashchange", on);
     return () => removeEventListener("hashchange", on);
@@ -74,6 +85,15 @@ export default function App() {
   // offer a reload when the UI has been rebuilt since this page loaded
   const [stale, setStale] = useState(false);
   const [ver, setVer] = useState<VersionInfo | null>(null);
+  const [promptOpen, setPromptOpen] = useState(false);
+  useEffect(() => {
+    if (!promptOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPromptOpen(false);
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [promptOpen]);
   useEffect(() => {
     let first: string | null = null;
     const check = () =>
@@ -118,12 +138,51 @@ export default function App() {
           </a>
         </nav>
         <span className="spacer" />
+        <button
+          className="small prompt-nav-btn"
+          onClick={() => setPromptOpen(true)}
+          title="Describe a clip in plain English to jump straight into a draft"
+        >
+          ✨ Prompt
+        </button>
         <MeChip />
         <DebugButton />
       </header>
+      {promptOpen && (
+        <div
+          className="prompt-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Prompt to clip"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPromptOpen(false);
+          }}
+        >
+          <div className="prompt-modal">
+            <div className="prompt-modal-head">
+              <strong>✨ Prompt to clip</strong>
+              <button className="link muted" onClick={() => setPromptOpen(false)} title="Close">
+                ✕
+              </button>
+            </div>
+            <PromptBar autoFocus compact onDone={() => setPromptOpen(false)} />
+          </div>
+        </div>
+      )}
       <main>
         {route.name === "browse" && <Browse path={route.path} q={route.q ?? ""} />}
-        {route.name === "edit" && <Editor key={route.path} path={route.path} initialT={route.t} initialIn={route.in} initialOut={route.out} initialPanel={route.panel} fromExport={route.from} />}
+        {route.name === "edit" && (
+          <Editor
+            key={route.path}
+            path={route.path}
+            initialT={route.t}
+            initialIn={route.in}
+            initialOut={route.out}
+            initialPanel={route.panel}
+            fromExport={route.from}
+            promptId={route.prompt}
+          />
+        )}
         {route.name === "exports" && <Exports mine={!!route.mine} />}
         {route.name === "stickers" && <StickersPage />}
         {route.name === "debug" && <DebugRestore key={route.id} id={route.id} />}

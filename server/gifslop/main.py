@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import assets, debug, gpu, jobs, library, media, render, version, who
+from . import prompt as prompter
 from . import search as finder
 from .config import FONT_PATH, config
 
@@ -107,6 +108,21 @@ def browse(path: str = ""):
 @app.get("/api/search")
 def search(q: str, limit: int = 40):
     return finder.search(q, max(1, min(limit, 200)))
+
+
+class PromptRequest(BaseModel):
+    prompt: str
+    path: str | None = None
+
+
+@app.post("/api/prompt")
+def create_prompt(req: PromptRequest):
+    if not req.prompt.strip():
+        raise HTTPException(400, "describe the clip you want")
+    try:
+        return prompter.plan_prompt(req.prompt, path=req.path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 # ---------------------------------------------------------------- media

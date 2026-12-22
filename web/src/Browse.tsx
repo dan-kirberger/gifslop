@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, episodeLabel, fmtBytes, type Listing, type SearchHit } from "./api";
 import { href } from "./App";
+import PromptBar from "./PromptBar";
 
 const hitHref = (h: SearchHit) =>
   h.kind === "show" || h.kind === "folder" ? href({ name: "browse", path: h.path }) : href({ name: "edit", path: h.path });
@@ -63,6 +64,8 @@ export default function Browse({ path, q }: { path: string; q: string }) {
 
   return (
     <div className="browse">
+      <PromptBar />
+
       <div className="search">
         <input
           ref={searchRef}
