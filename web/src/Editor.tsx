@@ -919,7 +919,7 @@ export default function Editor({
   const crop = cropRect(info.dar, settings);
   const outW = Math.round(settings.width / 2) * 2;
   const outH = Math.round(outW / crop.aspect / 2) * 2;
-  const parent = path.split("/").slice(0, -1).join("/");
+  const parent = path.startsWith("_uploads/") ? "" : path.split("/").slice(0, -1).join("/");
   const updateCaption = (id: string, patch: Partial<Caption>) =>
     setCaptions((cs) => cs.map((c) => (c.id === id ? { ...c, ...patch } : c)));
 

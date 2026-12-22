@@ -28,7 +28,11 @@ def natural_key(s: str):
 
 
 def resolve(rel: str) -> Path:
-    """Map a library-relative path to an absolute path, refusing escapes."""
+    """Map a library-relative path (or `_uploads/<file>`) to an absolute path, refusing escapes."""
+    from . import uploads
+
+    if uploads.is_upload_path(rel):
+        return uploads.resolve_upload(rel)
     root = config.media_root.resolve()
     p = (root / rel.lstrip("/\\")).resolve()
     if p != root and root not in p.parents:
