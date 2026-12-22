@@ -34,6 +34,10 @@ class Config:
     # Optional GPU worker (github.com/dan-kirberger/workhorse) for tracking, transcription and cutouts.
     gpu_url: str = field(default_factory=lambda: _env("GPU_URL", ""))
     gpu_token: str = field(default_factory=lambda: _env("GPU_TOKEN", ""))
+    # Optional OpenCV YuNet ONNX model for CPU face detection inside sticker images.
+    yunet_model: str = field(default_factory=lambda: _env("YUNET_MODEL", ""))
+    # Optional JSON file returning mocked {faces, people} regions for /api/regions without a GPU worker.
+    regions_mock: str = field(default_factory=lambda: _env("REGIONS_MOCK", ""))
 
     @property
     def cache_dir(self) -> Path:

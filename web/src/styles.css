@@ -1194,6 +1194,7 @@ a.timelink.small {
   color: var(--accent-2);
 }
 .sticker-img {
+  position: relative;
   border: none;
   border-radius: 0;
   padding: 10px;
@@ -1543,4 +1544,109 @@ a.timelink.small {
   color: var(--muted);
   margin-right: 10px;
   white-space: nowrap;
+}
+
+/* ---------- sticker snapping (kind pills + floating snap offer bar) */
+.kind-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+.kind-badge.kind-face {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+}
+.kind-badge.kind-body {
+  background: rgba(74, 222, 128, 0.22);
+  color: #86efac;
+  border: 1px solid rgba(74, 222, 128, 0.55);
+}
+.kind-seg {
+  display: flex;
+  gap: 0;
+  padding: 0 6px 6px;
+}
+.kind-seg.inline {
+  padding: 0;
+  flex: 1;
+}
+.kind-btn {
+  flex: 1;
+  justify-content: center;
+  padding: 2px 6px;
+  font-size: 11px;
+  border-radius: 0;
+  color: var(--muted);
+  background: var(--bg);
+}
+.kind-btn:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.kind-btn:last-child {
+  border-radius: 0 6px 6px 0;
+}
+.kind-btn.on {
+  color: var(--text);
+  background: var(--bg-3);
+  border-color: #52525b;
+  font-weight: 600;
+}
+.kind-btn.on.kind-face {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #7dd3fc;
+}
+.kind-btn.on.kind-body {
+  background: rgba(74, 222, 128, 0.18);
+  border-color: rgba(74, 222, 128, 0.65);
+  color: #86efac;
+}
+.layer-kind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.snap-hint {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+}
+.snap-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  border-radius: 999px;
+  background: rgba(15, 15, 18, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  font-size: 13px;
+  white-space: nowrap;
+  animation: adjust-in 0.16s ease-out;
+}
+.snap-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.snap-dot.kind-face {
+  background: #38bdf8;
+}
+.snap-dot.kind-body {
+  background: #4ade80;
 }
