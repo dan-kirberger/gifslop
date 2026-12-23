@@ -50,6 +50,13 @@ import { href } from "./App";
 import { debugState } from "./Debug";
 import { newCaption } from "./captions";
 import { FlagsBar } from "./ClipControls";
+import {
+  applyPromptSettings,
+  captionsFromPlan,
+  clearPromptDraft,
+  getPromptDraft,
+  initialPanelForPlan,
+} from "./promptDraft";
 import Timeline, { clampView, type View } from "./Timeline";
 import TimingRow from "./Timing";
 import Viewer, { CHUNK, chunkStart, cropRect, type Aim, type AimTarget, type PlayMode } from "./Viewer";
@@ -72,6 +79,7 @@ export default function Editor({
   initialOut,
   initialPanel,
   fromExport,
+  promptId,
 }: {
   path: string;
   initialT?: number;
@@ -80,6 +88,8 @@ export default function Editor({
   initialPanel?: string;
   /** "Edit again" from Exports: load that export's clip state (any device) */
   fromExport?: string;
+  /** Draft opened from the Prompt-to-clip bar */
+  promptId?: string;
 }) {
   const saved = useMemo(() => store.get<Saved | null>(`clip:${path}`, null), [path]);
   const [info, setInfo] = useState<MediaInfo | null>(null);
@@ -118,6 +128,13 @@ export default function Editor({
   const [busy, setBusy] = useState<string | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [gpu, setGpu] = useState<GpuStatus | null>(null);
+  const [promptBanner, setPromptBanner] = useState<{
+    summary: string;
+    status?: string;
+    busy?: boolean;
+    warnings: string[];
+  } | null>(null);
+  const handledPromptRef = useRef<string | null>(null);
   useEffect(() => {
     gpuStatus().then(setGpu);
   }, []);
@@ -886,6 +903,130 @@ export default function Editor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fromExport]);
 
+  // ---- prompt-to-clip draft hydration
+  useEffect(() => {
+    if (!promptId || !info) return;
+    if (handledPromptRef.current === promptId) return;
+    const plan = getPromptDraft(promptId);
+    if (!plan) return;
+    handledPromptRef.current = promptId;
+
+    const iFps = info.fps || 24;
+    const snap = (x: number) => Math.round(x * iFps) / iFps;
+    const nextIn = plan.start != null ? snap(Math.max(0, Math.min(plan.start, info.duration))) : null;
+    let nextOut = plan.end != null ? snap(Math.max(0, Math.min(plan.end, info.duration))) : null;
+    if (nextIn != null && nextOut != null && nextOut <= nextIn) nextOut = null;
+
+    setInRaw(nextIn);
+    setOutRaw(nextOut);
+    setT(nextIn ?? 0);
+    if (nextIn != null && nextOut != null) {
+      const span = Math.min(info.duration, Math.max(20, (nextOut - nextIn) * 3));
+      const mid = (nextIn + nextOut) / 2;
+      setView(clampView({ start: mid - span / 2, end: mid + span / 2 }, info.duration));
+    } else if (nextIn != null) {
+      const span = Math.min(info.duration, 90);
+      setView(clampView({ start: nextIn - span / 3, end: nextIn - span / 3 + span }, info.duration));
+    }
+
+    if (plan.format || plan.aspect) {
+      setSettings((s) => applyPromptSettings(s, plan));
+    }
+    setPanel(initialPanelForPlan(plan));
+
+    const explicitCaps = captionsFromPlan(plan);
+    if (explicitCaps.length > 0) {
+      setCaptions(explicitCaps);
+      setSelectedRaw(explicitCaps[0].id);
+    } else if (plan.auto_captions) {
+      setCaptions([]);
+    }
+
+    const baseSummary = plan.summary || `${episodeLabel(info)} ${info.title}`.trim();
+    const baseWarnings = [...plan.warnings];
+    const canTranscribe = plan.auto_captions && nextIn != null && nextOut != null && nextOut - nextIn <= 180;
+    if (!canTranscribe) {
+      clearPromptDraft(promptId);
+      setPromptBanner({ summary: baseSummary, warnings: baseWarnings });
+      return;
+    }
+
+    let cancelled = false;
+    let finished = false;
+    setPromptBanner({ summary: baseSummary, status: "checking GPU…", busy: true, warnings: baseWarnings });
+    gpuStatus().then(async (g) => {
+      if (cancelled) return;
+      setGpu(g);
+      if (!g.ok) {
+        finished = true;
+        clearPromptDraft(promptId);
+        const hasGpuWarn = baseWarnings.some((w) => w.toLowerCase().includes("gpu"));
+        const warn = g.configured
+          ? "Subtitles requested, but the GPU worker is offline right now — opened without auto-captions."
+          : "Subtitles requested, but no GPU worker is configured — opened without auto-captions.";
+        setPromptBanner({
+          summary: baseSummary,
+          warnings: hasGpuWarn ? baseWarnings : [...baseWarnings, warn],
+        });
+        return;
+      }
+      const warningsNoGpu = baseWarnings.filter((w) => !w.toLowerCase().includes("gpu"));
+      setPromptBanner({ summary: baseSummary, status: "generating captions…", busy: true, warnings: warningsNoGpu });
+      setSplitting("Listening… 🎙");
+      setError(null);
+      try {
+        const res = await waitJob(await api.transcribe(path, nextIn!, nextOut!));
+        if (cancelled) return;
+        finished = true;
+        clearPromptDraft(promptId);
+        if (!res.segments.length) {
+          setPromptBanner({
+            summary: baseSummary,
+            status: "no speech detected",
+            warnings: warningsNoGpu,
+          });
+          setError("Didn't hear any speech in this clip.");
+          return;
+        }
+        const made = res.segments.map((x) =>
+          newCaption({
+            start: Math.max(nextIn!, snap(x.start)),
+            end: Math.min(snap(x.end), nextOut!),
+            text: x.text,
+            y: 0.86,
+          }),
+        );
+        setCaptions((cs) => [...cs.filter((c) => c.text.trim() || c.start == null), ...made]);
+        const pad = Math.max(1, (nextOut! - nextIn!) * 0.15);
+        setView(clampView({ start: nextIn! - pad, end: nextOut! + pad }, info.duration));
+        setSelectedRaw(made[0].id);
+        setT(made[0].start! + 0.01);
+        setPromptBanner({
+          summary: baseSummary,
+          status: `${made.length} caption${made.length === 1 ? "" : "s"} ready`,
+          warnings: warningsNoGpu,
+        });
+      } catch (e) {
+        if (cancelled) return;
+        finished = true;
+        clearPromptDraft(promptId);
+        const msg = String((e as Error).message ?? e);
+        setError(msg);
+        setPromptBanner({
+          summary: baseSummary,
+          warnings: [...warningsNoGpu, `Auto-caption failed: ${msg}`],
+        });
+      } finally {
+        if (!cancelled) setSplitting(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (!finished) handledPromptRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [promptId, info]);
+
   // ---- export
   const startExport = async () => {
     if (!info || inT == null || outT == null) return;
@@ -962,6 +1103,36 @@ export default function Editor({
           </span>
         </div>
       </div>
+
+      {promptBanner && (
+        <div className="prompt-banner" role="status">
+          <div className="prompt-banner-main">
+            <span className="prompt-banner-line">
+              <strong>✨ Opened {promptBanner.summary}</strong>
+              {promptBanner.status && (
+                <span className="prompt-banner-status">
+                  {promptBanner.busy && <span className="spinner" />} {promptBanner.status}
+                </span>
+              )}
+            </span>
+            {promptBanner.warnings.map((w, i) => (
+              <span key={i} className="warn small">
+                ⚠ {w}
+              </span>
+            ))}
+          </div>
+          <div className="prompt-banner-actions">
+            {panel !== "export" && inT != null && outT != null && (
+              <button className="small primary" onClick={() => setPanel("export")}>
+                Export →
+              </button>
+            )}
+            <button className="link muted small" onClick={() => setPromptBanner(null)} title="Dismiss">
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="editor-body">
         <section className="stage">

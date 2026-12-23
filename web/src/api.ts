@@ -20,6 +20,25 @@ export type SearchHit = {
   snippet?: string;
 };
 
+export type PromptCaption = { text: string; position: "top" | "bottom" };
+export type PromptSource = SearchHit & { duration?: number; fps?: number };
+export type PromptPlan = {
+  prompt: string;
+  query: string;
+  source: PromptSource | null;
+  ambiguous: boolean;
+  candidates: PromptSource[];
+  start: number | null;
+  end: number | null;
+  format: "gif" | "mp4" | null;
+  aspect: Aspect | null;
+  captions: PromptCaption[];
+  auto_captions: boolean;
+  gpu_ok: boolean;
+  warnings: string[];
+  summary: string;
+};
+
 export type ThumbLayout = {
   interval: number;
   count: number;
@@ -267,6 +286,12 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   browse: (path: string) => json<Listing>(`/api/browse?${q({ path })}`),
   search: (text: string) => json<SearchHit[]>(`/api/search?${q({ q: text })}`),
+  prompt: (prompt: string, path?: string) =>
+    json<PromptPlan>("/api/prompt", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(path ? { prompt, path } : { prompt }),
+    }),
   info: (path: string) => json<MediaInfo>(`/api/media/info?${q({ path })}`),
   shots: (path: string, start: number, dur: number) =>
     json<number[]>(`/api/media/shots?${q({ path, start, dur })}`),
