@@ -111,9 +111,16 @@ def search(q: str, limit: int = 40):
     return finder.search(q, max(1, min(limit, 200)))
 
 
+class PromptMoment(BaseModel):
+    episode: str
+    timestamp_ms: int
+    quote: str | None = None
+
+
 class PromptRequest(BaseModel):
     prompt: str
     path: str | None = None
+    moment: PromptMoment | None = None
 
 
 @app.post("/api/prompt")
@@ -121,7 +128,11 @@ def create_prompt(req: PromptRequest):
     if not req.prompt.strip():
         raise HTTPException(400, "describe the clip you want")
     try:
-        return prompter.plan_prompt(req.prompt, path=req.path)
+        return prompter.plan_prompt(
+            req.prompt,
+            path=req.path,
+            moment=req.moment.model_dump() if req.moment else None,
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
 

@@ -37,6 +37,7 @@ os.environ.update(
     GIFSLOP_DATA_DIR=str(DATA),
     GIFSLOP_LIBRARIES="TV,Movies",
     GIFSLOP_GPU_URL="",
+    GIFSLOP_FRINKIAC_URL="",
     GIFSLOP_TAILSCALE_SOCKET=str(ROOT / "no-tailscale.sock"),
     GIFSLOP_TAILSCALE_CLI=str(ROOT / "no-tailscale-cli"),
 )

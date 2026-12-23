@@ -119,6 +119,8 @@ same mounts; there, mount the host's `tailscaled.sock` to tell people apart inst
 | `GIFSLOP_WORKERS` | `4` | concurrent ffmpeg jobs for previews |
 | `GIFSLOP_GPU_URL` | — | GPU worker ([workhorse](https://github.com/dan-kirberger/workhorse)), e.g. `http://192.168.1.50:8770` |
 | `GIFSLOP_GPU_TOKEN` | — | the worker's `WORKHORSE_TOKEN` |
+| `GIFSLOP_FRINKIAC_URL` | `https://frinkiac.com` | Frinkiac API base for Simpsons quote search in the prompt bar (empty disables) |
+| `GIFSLOP_FRINKIAC_SEASONS` | `2-9` | Simpsons seasons allowed in Frinkiac search results (e.g. `2-9`, `1-10`, `all`) |
 | `GIFSLOP_MAX_UPLOAD_MB` | `250` | maximum file size (MB) for uploaded videos and GIFs |
 | `GIFSLOP_TAILSCALE_SOCKET` | `/var/run/tailscale/tailscaled.sock` | Tailscale LocalAPI socket used to tell users apart (falls back to the `tailscale` CLI, then IPs) |
 

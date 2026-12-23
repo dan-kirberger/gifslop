@@ -1788,6 +1788,66 @@ a.timelink.small {
 .prompt-candidate:hover:not(:disabled) {
   background: var(--bg-3);
 }
+.prompt-source-pill {
+  display: inline-block;
+  vertical-align: middle;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.14);
+  border: 1px solid rgba(250, 204, 21, 0.4);
+  color: #fde047;
+  letter-spacing: 0.01em;
+}
+.prompt-candidate.moment {
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+}
+.moment-thumb {
+  width: 96px;
+  height: 72px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+}
+.moment-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.moment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.moment-meta .hit-ep {
+  flex: none;
+}
+.moment-ts {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.moment-quote {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .prompt-modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1877,6 +1937,10 @@ a.timelink.small {
   }
   .prompt-modal-backdrop {
     padding: 20px 10px;
+  }
+  .moment-thumb {
+    width: 76px;
+    height: 57px;
   }
 }
 

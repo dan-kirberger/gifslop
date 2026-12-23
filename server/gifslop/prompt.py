@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from . import gpu, library, media
+from . import frinkiac, gpu, library, media
 from . import search as finder
 
 PLAYABLE_KINDS = frozenset({"episode", "movie", "video"})
@@ -79,6 +79,14 @@ _FALLBACK_STOP = frozenset({
     "the", "a", "an", "episode", "ep", "movie", "film", "scene", "part", "clip",
     "video", "show", "of", "from", "in", "on", "for", "with", "and",
 })
+
+_FRINKIAC_EXPLICIT_RE = re.compile(r"(?i)^\s*frinkiac\b[:\s-]*")
+_FRINKIAC_LEAD_RE = re.compile(
+    r"(?i)^\s*(?:frinkiac|quotes?|lines?)\b[:\s-]*"
+    r"|^\s*(?:the\s+)?simpsons\b[:\s-]*"
+    r"|^\s*(?:the\s+)?(?:scene|moment|quote|line|bit|gag|part)\s+(?:where|when|with|about|saying)\s+"
+)
+_FRINKIAC_TRAIL_RE = re.compile(r"(?i)(?:[:\s-]+(?:from\s+|in\s+|of\s+)?(?:the\s+)?simpsons|\s+frinkiac)\s*$")
 
 
 def fmt_time(t: float) -> str:
@@ -280,6 +288,102 @@ def _fallback_query(query: str) -> str:
     return " ".join(words)
 
 
+def _frinkiac_query(query: str) -> str:
+    """Strip show/scene boilerplate so the remaining phrase searches Frinkiac cleanly."""
+    q = query.strip().strip('"\'\u201c\u201d\u2018\u2019').strip()
+    for _ in range(3):
+        nxt = _FRINKIAC_LEAD_RE.sub("", q).strip(" :-\u2013\u2014\"'\u201c\u201d")
+        if nxt == q:
+            break
+        q = nxt
+    q = _FRINKIAC_TRAIL_RE.sub("", q).strip(" :-\u2013\u2014\"'\u201c\u201d")
+    q = re.sub(r"\s+", " ", q).strip()
+    return q if len(q) >= 2 else ""
+
+
+def _local_simpsons_episodes() -> dict[tuple[int, int], dict]:
+    """Map (season, episode) -> indexed entry for Simpsons episodes present in the library."""
+    finder.refresh()
+    finder._ready.wait(timeout=20)
+    with finder._lock:
+        idx = list(finder._index)
+    out: dict[tuple[int, int], dict] = {}
+    for e in idx:
+        if e.get("kind") != "episode":
+            continue
+        season, episode = e.get("season"), e.get("episode")
+        if season is None or episode is None:
+            continue
+        show_norm = finder.norm(str(e.get("show") or ""))
+        path_norm = finder.norm(str(e.get("path") or ""))
+        if "simpson" not in show_norm and "simpson" not in path_norm:
+            continue
+        key = (int(season), int(episode))
+        if key not in out:
+            out[key] = {k: v for k, v in e.items() if not k.startswith("_") and k != "plot" and v is not None}
+    return out
+
+
+def _resolve_frinkiac(query: str) -> tuple[list[dict], list[str], str]:
+    """Search Frinkiac for Simpsons quotes and match hits to local library episodes.
+
+    Returns (candidates, warnings, cleaned_query).
+    """
+    if not frinkiac.enabled():
+        return [], [], ""
+    fq = _frinkiac_query(query)
+    if not fq:
+        return [], [], ""
+    local_eps = _local_simpsons_episodes()
+    if not local_eps:
+        return [], [], ""
+
+    try:
+        res = frinkiac.search_moments(fq, limit=24)
+    except frinkiac.FrinkiacError as e:
+        return [], [f"Frinkiac quote search is unavailable right now ({e})."], fq
+
+    matched: list[dict] = []
+    for m in res.moments:
+        local = local_eps.get((m.season, m.episode))
+        if not local:
+            continue
+        cand = dict(local)
+        cand["moment"] = m.to_dict()
+        if m.quote:
+            cand["snippet"] = m.quote
+        matched.append(cand)
+        if len(matched) >= 8:
+            break
+
+    if matched:
+        return matched, [], fq
+
+    if res.in_season_total > 0:
+        seen_eps: list[str] = []
+        for m in res.moments:
+            label = f'{m.episode_key} "{m.title}"' if m.title else m.episode_key
+            if label not in seen_eps:
+                seen_eps.append(label)
+            if len(seen_eps) >= 2:
+                break
+        examples = ", ".join(seen_eps)
+        return (
+            [],
+            [f"Found Simpsons quotes on Frinkiac ({examples}), but those episodes aren't in your library."],
+            fq,
+        )
+
+    if res.raw_total > 0:
+        return (
+            [],
+            [f'No Simpsons quotes found in {frinkiac.seasons_label()} for "{fq}" (Frinkiac only matched other seasons).'],
+            fq,
+        )
+
+    return [], [], fq
+
+
 def resolve_source(query: str) -> tuple[dict | None, list[dict], bool]:
     """Resolve a query against the library search index.
 
@@ -382,8 +486,8 @@ def _build_summary(
     return " \u00b7 ".join(parts)
 
 
-def plan_prompt(prompt: str, path: str | None = None) -> dict:
-    """Parse a user prompt, resolve the media file, snap timestamps, and check GPU availability."""
+def plan_prompt(prompt: str, path: str | None = None, moment: dict | None = None) -> dict:
+    """Parse a user prompt, resolve the media file (or Frinkiac moment), snap timestamps, and check GPU."""
     parsed = parse_prompt(prompt)
     warnings = list(parsed.warnings)
     start = parsed.start
@@ -392,14 +496,44 @@ def plan_prompt(prompt: str, path: str | None = None) -> dict:
     source: dict | None = None
     candidates: list[dict] = []
     ambiguous = False
+    search_source = "library"
+    frinkiac_query = ""
 
     if path:
         source = _source_for_path(path)
         candidates = [source]
+        if moment and start is None:
+            ep_key = str(moment.get("episode") or "").strip().upper()
+            try:
+                ts_ms = int(moment["timestamp_ms"])
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("invalid moment timestamp_ms")
+            if ts_ms < 0:
+                raise ValueError("moment timestamp_ms must be non-negative")
+            win_start, win_end, _quote = frinkiac.caption_window(ep_key, ts_ms)
+            start, end = win_start, win_end
+            search_source = "frinkiac"
+            warnings.append(
+                f"Matched via Frinkiac (~{fmt_time(ts_ms / 1000.0)}) \u2014 timestamps can be off by a few seconds depending on your video rip."
+            )
     elif parsed.query:
-        source, candidates, ambiguous = resolve_source(parsed.query)
+        explicit_frinkiac = bool(_FRINKIAC_EXPLICIT_RE.match(parsed.query))
+        if not (explicit_frinkiac and start is None):
+            source, candidates, ambiguous = resolve_source(parsed.query)
         if not source and not ambiguous:
-            warnings.append(f'Couldn\'t find an episode or movie matching "{parsed.query}".')
+            if start is None:
+                f_cands, f_warns, fq = _resolve_frinkiac(parsed.query)
+                frinkiac_query = fq
+                if f_cands:
+                    candidates = f_cands
+                    ambiguous = True
+                    search_source = "frinkiac"
+                elif f_warns:
+                    warnings.extend(f_warns)
+                else:
+                    warnings.append(f'Couldn\'t find an episode or movie matching "{parsed.query}".')
+            else:
+                warnings.append(f'Couldn\'t find an episode or movie matching "{parsed.query}".')
     else:
         warnings.append("Mention a show, episode, or movie to open.")
 
@@ -441,7 +575,7 @@ def plan_prompt(prompt: str, path: str | None = None) -> dict:
             )
         if clip_len > 180 and parsed.auto_captions:
             warnings.append("Auto-captions support up to 3 minutes at a time; trim the clip first.")
-    elif parsed.auto_captions:
+    elif parsed.auto_captions and search_source != "frinkiac":
         warnings.append("Auto-captions need a start and end time \u2014 set the clip range in the editor.")
 
     gpu_info = gpu.health()
@@ -456,12 +590,13 @@ def plan_prompt(prompt: str, path: str | None = None) -> dict:
         source, start, end, parsed.format, parsed.aspect, parsed.captions, parsed.auto_captions, gpu_ok
     )
 
-    return {
+    result = {
         "prompt": parsed.prompt,
         "query": parsed.query,
         "source": source,
         "ambiguous": ambiguous,
         "candidates": candidates,
+        "search_source": search_source,
         "start": start,
         "end": end,
         "format": parsed.format,
@@ -472,3 +607,8 @@ def plan_prompt(prompt: str, path: str | None = None) -> dict:
         "warnings": warnings,
         "summary": summary,
     }
+    if frinkiac_query:
+        result["frinkiac_query"] = frinkiac_query
+    if search_source == "frinkiac":
+        result["frinkiac_seasons"] = frinkiac.seasons_label()
+    return result
