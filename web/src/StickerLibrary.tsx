@@ -1,12 +1,19 @@
 import { useEffect, useState } from "react";
-import { api, groupAssets, urls, type Asset } from "./api";
+import { api, groupAssets, urls, type Asset, type StickerKind } from "./api";
 import StickerMaker from "./StickerMaker";
+
+const KIND_OPTS: { id: StickerKind; label: string; title: string }[] = [
+  { id: "free", label: "Free", title: "No snapping — place freely" },
+  { id: "face", label: "Face", title: "Snaps onto detected faces" },
+  { id: "body", label: "Body", title: "Snaps onto detected people" },
+];
 
 /** Grid of saved stickers, one card per photo with its variations underneath.
  *  In "pick" mode clicking any version hands it back (used from the editor). */
 export function StickerGrid({ onPick, flipped }: { onPick?: (a: Asset) => void; flipped?: boolean }) {
   const [items, setItems] = useState<Asset[] | null>(null);
   const [making, setMaking] = useState<{ group?: Asset[] } | null>(null);
+  const [activeVar, setActiveVar] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
   const load = () => api.assets().then(setItems, (e) => setError(String(e.message ?? e)));
@@ -19,6 +26,15 @@ export function StickerGrid({ onPick, flipped }: { onPick?: (a: Asset) => void; 
     if (!name || name === a.name) return;
     await api.renameAsset(a.id, name);
     load();
+  };
+  const setKind = async (a: Asset, kind: StickerKind) => {
+    if ((a.kind ?? "free") === kind) return;
+    try {
+      const updated = await api.updateAsset(a.id, { kind });
+      setItems((prev) => prev?.map((x) => (x.id === updated.id ? updated : x)) ?? null);
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    }
   };
   const removeGroup = async (g: Asset[]) => {
     const more = g.length > 1 ? ` and all ${g.length} versions` : "";
@@ -43,17 +59,27 @@ export function StickerGrid({ onPick, flipped }: { onPick?: (a: Asset) => void; 
           <span className="muted small">from a photo</span>
         </button>
         {groups?.map((g) => {
-          const main = g[0];
+          const main = (!onPick && activeVar[g[0].group] ? g.find((v) => v.id === activeVar[g[0].group]) : null) ?? g[0];
+          const kind: StickerKind = main.kind ?? "free";
           return (
             <div key={main.group} className={`sticker-card ${onPick ? "pickable" : ""}`}>
               <button className="sticker-img" onClick={() => onPick?.(main)} title={onPick ? `Add “${main.name}”${main.variant ? ` (${main.variant})` : ""} to the clip` : main.variant || main.name}>
                 <img src={urls.asset(main.id)} alt={main.name} loading="lazy" className={flipped ? "mirrored" : ""} />
+                {kind !== "free" && <span className={`kind-badge kind-${kind}`}>{kind}</span>}
               </button>
               <div className="variants">
                 {g.length > 1 &&
                   g.map((v) => (
                     <span key={v.id} className="variant">
-                      <button className={`variant-img ${onPick ? "" : "static"}`} onClick={() => onPick?.(v)} title={onPick ? `Add the “${v.variant || "original"}” version` : v.variant || "original"}>
+                      <button
+                        className={`variant-img ${!onPick && v.id === main.id ? "current" : ""}`}
+                        onClick={() => (onPick ? onPick(v) : setActiveVar((m) => ({ ...m, [v.group]: v.id })))}
+                        title={
+                          onPick
+                            ? `Add the “${v.variant || "original"}” version${v.kind && v.kind !== "free" ? ` (${v.kind})` : ""}`
+                            : `${v.variant || "original"}${v.kind && v.kind !== "free" ? ` · ${v.kind}` : ""}`
+                        }
+                      >
                         <img src={urls.asset(v.id)} alt={v.variant} loading="lazy" className={flipped ? "mirrored" : ""} />
                       </button>
                       {!onPick && (
@@ -74,6 +100,21 @@ export function StickerGrid({ onPick, flipped }: { onPick?: (a: Asset) => void; 
                 <button className="link danger small" onClick={() => removeGroup(g)} title="Delete (all versions)">
                   ✕
                 </button>
+              </div>
+              <div className="kind-seg" role="group" aria-label="Snap kind">
+                {KIND_OPTS.map((k) => (
+                  <button
+                    key={k.id}
+                    className={`kind-btn ${kind === k.id ? `on kind-${k.id}` : ""}`}
+                    title={k.title}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setKind(main, k.id);
+                    }}
+                  >
+                    {k.label}
+                  </button>
+                ))}
               </div>
             </div>
           );

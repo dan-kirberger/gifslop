@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { api, episodeLabel, fmtBytes, type Listing, type SearchHit } from "./api";
+import { api, episodeLabel, fmtBytes, fmtTime, urls, type Listing, type SearchHit, type UploadItem } from "./api";
 import { href } from "./App";
 import PromptBar from "./PromptBar";
 
 const hitHref = (h: SearchHit) =>
   h.kind === "show" || h.kind === "folder" ? href({ name: "browse", path: h.path }) : href({ name: "edit", path: h.path });
+
+const uploadEditHref = (u: UploadItem, autoMark = false) =>
+  autoMark && u.duration > 0.05 && u.duration <= 30
+    ? href({ name: "edit", path: u.path, t: 0, in: 0, out: u.duration })
+    : href({ name: "edit", path: u.path });
 
 export default function Browse({ path, q }: { path: string; q: string }) {
   const [listing, setListing] = useState<Listing | null>(null);
@@ -12,6 +17,10 @@ export default function Browse({ path, q }: { path: string; q: string }) {
   const [query, setQuery] = useState(q);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [sel, setSel] = useState(0);
+  const [uploads, setUploads] = useState<UploadItem[] | null>(null);
+  const [uploading, setUploading] = useState<{ name: string; progress: number } | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
 
   useEffect(() => setQuery(q), [q, path]);
 
@@ -22,12 +31,44 @@ export default function Browse({ path, q }: { path: string; q: string }) {
     if (location.hash !== next) history.replaceState(null, "", next);
   }, [query, path]);
   const searchRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setListing(null);
     setError(null);
     api.browse(path).then(setListing, (e) => setError(String(e.message ?? e)));
   }, [path]);
+
+  const loadUploads = () => api.uploads().then(setUploads, () => setUploads([]));
+  useEffect(() => {
+    if (!path) loadUploads();
+  }, [path]);
+
+  const handleUpload = async (file: File | undefined | null) => {
+    if (!file || uploading) return;
+    setUploadError(null);
+    setUploading({ name: file.name, progress: 0 });
+    try {
+      const created = await api.uploadMedia(file, (p) => setUploading({ name: file.name, progress: p }));
+      setUploads((prev) => [created, ...(prev ?? []).filter((x) => x.id !== created.id)]);
+      location.hash = uploadEditHref(created, true);
+    } catch (e) {
+      setUploadError(String((e as Error).message ?? e));
+    } finally {
+      setUploading(null);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const removeUpload = async (u: UploadItem) => {
+    if (!confirm(`Delete uploaded clip "${u.name}"?`)) return;
+    try {
+      await api.deleteUpload(u.id);
+      setUploads((prev) => (prev ?? []).filter((x) => x.id !== u.id));
+    } catch (e) {
+      setUploadError(String((e as Error).message ?? e));
+    }
+  };
 
   useEffect(() => {
     const text = query.trim();
@@ -114,6 +155,57 @@ export default function Browse({ path, q }: { path: string; q: string }) {
         )}
       </div>
 
+      {!path && (
+        <div
+          className={`upload-drop${dragOver ? " over" : ""}${uploading ? " busy" : ""}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setDragOver(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            handleUpload(e.dataTransfer.files?.[0]);
+          }}
+        >
+          <input
+            ref={fileRef}
+            type="file"
+            accept="video/*,image/gif,.mp4,.mov,.webm,.mkv,.avi,.m4v,.gif"
+            hidden
+            onChange={(e) => handleUpload(e.target.files?.[0])}
+          />
+          {uploading ? (
+            <div className="upload-status">
+              <div className="row">
+                <strong>
+                  {uploading.progress < 1
+                    ? `Uploading ${uploading.name}… ${Math.round(uploading.progress * 100)}%`
+                    : `Processing ${uploading.name}…`}
+                </strong>
+              </div>
+              <div className="upload-bar">
+                <div className="upload-bar-fill" style={{ width: `${Math.max(4, Math.round(uploading.progress * 100))}%` }} />
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="upload-copy">
+                <strong>Edit your own video or GIF</strong>
+                <span className="muted small">Drop an MP4, MOV, WebM, MKV or animated GIF here to caption, sticker, track and export.</span>
+              </div>
+              <button type="button" className="primary" onClick={() => fileRef.current?.click()}>
+                ↑ Upload video / GIF
+              </button>
+            </>
+          )}
+          {uploadError && <div className="error small upload-err">{uploadError}</div>}
+        </div>
+      )}
+
       <div className="crumbs">
         <a href="#/">Library</a>
         {crumbs.map((c, i) => (
@@ -159,6 +251,47 @@ export default function Browse({ path, q }: { path: string; q: string }) {
             <div className="muted pad">Nothing playable here.</div>
           )}
         </>
+      )}
+
+      {!path && uploads && uploads.length > 0 && (
+        <section className="uploads-section">
+          <h3 className="section-title">Uploaded clips</h3>
+          <div className="upload-grid">
+            {uploads.map((u) => {
+              const canDelete = u.mine || !u.owner;
+              return (
+                <div key={u.id} className="upload-card">
+                  <a className="upload-thumb" href={uploadEditHref(u)}>
+                    <img
+                      src={urls.frame(u.path, Math.min(0.5, u.duration / 2), 320)}
+                      alt={u.name}
+                      loading="lazy"
+                    />
+                    <span className="upload-badge">{u.codec === "gif" ? "GIF" : fmtTime(u.duration, false)}</span>
+                  </a>
+                  <div className="upload-meta">
+                    <a className="upload-title" href={uploadEditHref(u)} title={u.name}>
+                      {u.title}
+                    </a>
+                    <div className="muted small">
+                      {u.mine ? "you" : (u.owner?.name ?? "someone")} · {fmtTime(u.duration, false)} · {u.width}×{u.height} · {fmtBytes(u.size)}
+                    </div>
+                    <div className="row">
+                      <a className="button small" href={uploadEditHref(u)}>
+                        Open in editor
+                      </a>
+                      {canDelete && (
+                        <button type="button" className="small link danger" onClick={() => removeUpload(u)}>
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
     </div>
   );

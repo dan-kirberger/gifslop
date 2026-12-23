@@ -1,5 +1,5 @@
 // Sticker layers: transform interpolation + canvas drawing. Mirrors server/gifslop/render.py.
-import { urls, type Keyframe, type Layer, type Track, type TrackFrame } from "./api";
+import { urls, type Keyframe, type Layer, type Region, type StickerKind, type Track, type TrackFrame } from "./api";
 
 /** Crop window of the output inside the source frame (fractions), see cropRect() in Viewer. */
 export type Crop = { x: number; y: number; w: number; h: number; aspect: number };
@@ -366,4 +366,161 @@ export function hitLayer(g: LayerGeom, px: number, py: number): "rotate" | "scal
 
 export function keyAt(layer: Layer, t: number, fps: number): Keyframe | undefined {
   return layer.keyframes.find((k) => Math.abs(k.t - t) < 0.5 / fps);
+}
+
+// --------------------------------------------------------------------------- region snapping
+
+export type SnapTarget = { kind: "face" | "body"; box: [number, number, number, number]; score: number };
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+function validFaceBox(fb?: number[] | null): [number, number, number, number] | null {
+  if (!fb || fb.length !== 4) return null;
+  const [x0, y0, x1, y1] = fb;
+  if (![x0, y0, x1, y1].every(Number.isFinite)) return null;
+  if (x1 - x0 < 0.02 || y1 - y0 < 0.02) return null;
+  return [clamp(x0, 0, 1), clamp(y0, 0, 1), clamp(x1, 0, 1), clamp(y1, 0, 1)];
+}
+
+/** Where the sticker's snap anchor sits in output fractions: for a face sticker with a detected
+ *  face_box, that's the centre of the face inside the sticker; otherwise the sticker's centre. */
+export function stickerAnchor(
+  kf: Pick<Keyframe, "x" | "y" | "scale" | "rotation">,
+  imgAspect: number,
+  crop: Crop,
+  kind: StickerKind,
+  faceBox?: number[] | null,
+  flipped = false,
+): { x: number; y: number } {
+  const fb = kind === "face" ? validFaceBox(faceBox) : null;
+  if (!fb) return { x: kf.x, y: kf.y };
+  const [fx0, fy0, fx1, fy1] = fb;
+  const efx0 = flipped ? 1 - fx1 : fx0;
+  const efx1 = flipped ? 1 - fx0 : fx1;
+  const dxLocal = ((efx0 + efx1) / 2 - 0.5) * kf.scale * imgAspect;
+  const dyLocal = ((fy0 + fy1) / 2 - 0.5) * kf.scale;
+  const rad = (kf.rotation * Math.PI) / 180;
+  const dx = dxLocal * Math.cos(rad) - dyLocal * Math.sin(rad);
+  const dy = dxLocal * Math.sin(rad) + dyLocal * Math.cos(rad);
+  return { x: kf.x + dx / crop.aspect, y: kf.y + dy };
+}
+
+/** Nearest matching detected region within snap range of `anchor` (output fractions), or null. */
+export function findSnapTarget(
+  anchor: { x: number; y: number },
+  kind: StickerKind,
+  regions: { faces: Region[]; people: Region[] } | null | undefined,
+  crop: Crop,
+): SnapTarget | null {
+  if (!regions || kind === "free") return null;
+  const list = kind === "face" ? regions.faces : regions.people;
+  let best: SnapTarget | null = null;
+  let bestDist = Infinity;
+  for (const r of list) {
+    const [u0, v0, u1, v1] = r.box;
+    const bx0 = (u0 - crop.x) / crop.w;
+    const by0 = (v0 - crop.y) / crop.h;
+    const bx1 = (u1 - crop.x) / crop.w;
+    const by1 = (v1 - crop.y) / crop.h;
+    if (bx1 < 0 || bx0 > 1 || by1 < 0 || by0 > 1) continue;
+    const bcx = (bx0 + bx1) / 2;
+    const bcy = (by0 + by1) / 2;
+    const bwH = (bx1 - bx0) * crop.aspect;
+    const bhH = by1 - by0;
+    const dist = Math.hypot((anchor.x - bcx) * crop.aspect, anchor.y - bcy);
+    const padX = Math.max(0.03 / crop.aspect, (bx1 - bx0) * 0.25);
+    const padY = Math.max(0.03, bhH * 0.25);
+    const inside = anchor.x >= bx0 - padX && anchor.x <= bx1 + padX && anchor.y >= by0 - padY && anchor.y <= by1 + padY;
+    const maxDist = Math.max(0.09, Math.hypot(bwH, bhH) * 0.6);
+    if ((inside || dist <= maxDist) && dist < bestDist) {
+      bestDist = dist;
+      best = { kind, box: r.box, score: r.score };
+    }
+  }
+  return best;
+}
+
+/** Matching region directly under canvas point (px, py), or null (smallest area wins if overlapping). */
+export function hitRegion(
+  px: number,
+  py: number,
+  W: number,
+  H: number,
+  kind: StickerKind,
+  regions: { faces: Region[]; people: Region[] } | null | undefined,
+  crop: Crop,
+): SnapTarget | null {
+  if (!regions || kind === "free" || !W || !H) return null;
+  const ox = px / W;
+  const oy = py / H;
+  const list = kind === "face" ? regions.faces : regions.people;
+  let best: SnapTarget | null = null;
+  let bestArea = Infinity;
+  for (const r of list) {
+    const [u0, v0, u1, v1] = r.box;
+    const bx0 = (u0 - crop.x) / crop.w;
+    const by0 = (v0 - crop.y) / crop.h;
+    const bx1 = (u1 - crop.x) / crop.w;
+    const by1 = (v1 - crop.y) / crop.h;
+    if (ox >= bx0 && ox <= bx1 && oy >= by0 && oy <= by1) {
+      const area = (bx1 - bx0) * (by1 - by0);
+      if (area < bestArea) {
+        bestArea = area;
+        best = { kind, box: r.box, score: r.score };
+      }
+    }
+  }
+  return best;
+}
+
+/** Placement (x, y, scale in output fractions) that snaps a sticker onto a detected region.
+ *  - face: centres the sticker's face_box (or whole sticker if absent) on the target face, scaled to cover it.
+ *  - body: centres on the person box, scaled to fit the person's height. */
+export function snapTransform(
+  target: SnapTarget,
+  crop: Crop,
+  imgAspect: number,
+  opts?: { faceBox?: number[] | null; flipped?: boolean; rotation?: number },
+): Pick<Keyframe, "x" | "y" | "scale"> {
+  const [u0, v0, u1, v1] = target.box;
+  const bx0 = (u0 - crop.x) / crop.w;
+  const by0 = (v0 - crop.y) / crop.h;
+  const bx1 = (u1 - crop.x) / crop.w;
+  const by1 = (v1 - crop.y) / crop.h;
+  const bcx = (bx0 + bx1) / 2;
+  const bcy = (by0 + by1) / 2;
+  const bw = Math.max(1e-4, bx1 - bx0);
+  const bh = Math.max(1e-4, by1 - by0);
+
+  if (target.kind === "body") {
+    return { x: bcx, y: bcy, scale: clamp(bh, 0.03, 3) };
+  }
+
+  const fb = validFaceBox(opts?.faceBox) ?? [0, 0, 1, 1];
+  const flipped = !!opts?.flipped;
+  const efx0 = flipped ? 1 - fb[2] : fb[0];
+  const efx1 = flipped ? 1 - fb[0] : fb[2];
+  const efy0 = fb[1];
+  const efy1 = fb[3];
+  const fw = Math.max(0.02, efx1 - efx0);
+  const fh = Math.max(0.02, efy1 - efy0);
+  const aspect = Math.max(0.05, imgAspect);
+
+  const scaleH = bh / fh;
+  const scaleW = (bw * crop.aspect) / (aspect * fw);
+  const scale = clamp(Math.max(scaleH, scaleW) * 1.06, 0.03, 3);
+
+  const fcxOff = (efx0 + efx1) / 2 - 0.5;
+  const fcyOff = (efy0 + efy1) / 2 - 0.5;
+  const rad = ((opts?.rotation ?? 0) * Math.PI) / 180;
+  const dxLocal = fcxOff * scale * aspect;
+  const dyLocal = fcyOff * scale;
+  const dx = dxLocal * Math.cos(rad) - dyLocal * Math.sin(rad);
+  const dy = dxLocal * Math.sin(rad) + dyLocal * Math.cos(rad);
+
+  return {
+    x: bcx - dx / crop.aspect,
+    y: bcy - dy,
+    scale,
+  };
 }

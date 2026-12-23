@@ -20,6 +20,8 @@ import {
   type Keyframe,
   type Layer,
   type MediaInfo,
+  type RegionsResponse,
+  type StickerKind,
 } from "./api";
 import {
   SMOOTH_DEFAULT,
@@ -41,6 +43,7 @@ import {
   placeKeys,
   flipAt,
   type Crop,
+  type SnapTarget,
 } from "./layers";
 import { StickerPicker } from "./StickerLibrary";
 import { href } from "./App";
@@ -340,7 +343,8 @@ export default function Editor({
   useEffect(() => {
     if (!picking) api.assets().then(setAssetList, () => undefined); // refresh after the picker closes
   }, [picking]);
-  const addLayer = (asset: { id: string; name: string }, flip = false) => {
+  const addLayer = (asset: Asset, flip = false) => {
+    setAssetList((prev) => (prev.some((x) => x.id === asset.id) ? prev.map((x) => (x.id === asset.id ? asset : x)) : [asset, ...prev]));
     const layer: Layer = {
       id: Math.random().toString(36).slice(2, 9),
       asset: asset.id,
@@ -454,7 +458,7 @@ export default function Editor({
   };
   const [followAcross, setFollowAcross] = useState(() => store.get("followAcross", false));
   useEffect(() => store.set("followAcross", followAcross), [followAcross]);
-  const followObject = async (l: Layer, target?: AimTarget, range?: [number, number]) => {
+  const followObject = async (l: Layer, target?: AimTarget, range?: [number, number], opts?: { preservePlacement?: boolean }) => {
     if (!info) return;
     // Within the sticker's time span: follow inside it. Outside it (adding a follow for
     // another shot): anywhere in the clip, and the span grows to include it.
@@ -526,10 +530,10 @@ export default function Editor({
       const track = await waitJob(j, (p) =>
         setTracking({ id: l.id, label: `${p.stage ? p.stage[0].toUpperCase() + p.stage.slice(1) : "Queued"}… ${Math.round(p.progress * 100)}%` }),
       );
-      // Keep the sticker where it is if it's on the thing; if it was picked somewhere else,
-      // put the sticker over it. From here on it rides on the object.
+      // Keep the sticker where it is if it's on the thing (or was just snapped onto it);
+      // if it was picked somewhere else, put the sticker over it. From here on it rides on the object.
       const rb = track.ref_box;
-      if (target && rb) {
+      if (target && rb && !opts?.preservePlacement) {
         const u = crop.x + shown.x * crop.w;
         const v = crop.y + shown.y * crop.h;
         if (u < rb[0] || u > rb[2] || v < rb[1] || v > rb[3])
@@ -567,6 +571,95 @@ export default function Editor({
     updateLayer(l.id, { tracks: [], track: undefined, animate: false, keyframes: [{ ...transformAt(l, t, crop), t }] });
   };
   const selectedLayer = layers.find((l) => l.id === selected) ?? null;
+  const assetById = useMemo(() => new Map(assetList.map((a) => [a.id, a])), [assetList]);
+  const selectedAsset = selectedLayer ? (assetById.get(selectedLayer.asset) ?? null) : null;
+  const selectedKind: StickerKind = selectedAsset?.kind ?? "free";
+
+  // ---- region detection + snapping (only active for face/body stickers while paused)
+  const regionsCache = useRef(new Map<string, RegionsResponse>());
+  const prevRegionT = useRef<number | null>(null);
+  const [regionsState, setRegionsState] = useState<{ key: string; data: RegionsResponse } | null>(null);
+  const [snapOffer, setSnapOffer] = useState<{ layerId: string; kind: "face" | "body"; box: [number, number, number, number]; t: number } | null>(null);
+  const regionT = info ? Math.round(t * fps) / fps : 0;
+  const regionKey = `${path}@${Math.round(regionT * 1000)}`;
+  const wantRegions = !!info && mode === "stopped" && !aiming && !!selectedLayer && (selectedKind === "face" || selectedKind === "body");
+
+  useEffect(() => {
+    if (!wantRegions) return;
+    const hit = regionsCache.current.get(regionKey);
+    if (hit) {
+      prevRegionT.current = regionT;
+      setRegionsState({ key: regionKey, data: hit });
+      return;
+    }
+    // Debounce while scrubbing across frames, but fetch immediately on selecting a sticker on a still frame.
+    const delay = prevRegionT.current != null && prevRegionT.current !== regionT ? 120 : 0;
+    prevRegionT.current = regionT;
+    let cancelled = false;
+    const fetchNow = () => {
+      api.regions(path, regionT).then(
+        (res) => {
+          if (cancelled) return;
+          if (res.ok) regionsCache.current.set(regionKey, res);
+          setRegionsState({ key: regionKey, data: res });
+        },
+        (e) => {
+          if (cancelled) return;
+          setRegionsState({
+            key: regionKey,
+            data: { ok: false, t: regionT, faces: [], people: [], reason: String((e as Error).message ?? e) },
+          });
+        },
+      );
+    };
+    if (delay === 0) {
+      fetchNow();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const id = setTimeout(fetchNow, delay);
+    return () => {
+      cancelled = true;
+      clearTimeout(id);
+    };
+  }, [wantRegions, path, regionT, regionKey]);
+
+  useEffect(() => {
+    if (!snapOffer) return;
+    if (
+      mode !== "stopped" ||
+      selected !== snapOffer.layerId ||
+      Math.abs(t - snapOffer.t) > 1.5 / fps ||
+      !!aiming ||
+      !!tracking ||
+      !layers.some((l) => l.id === snapOffer.layerId)
+    ) {
+      setSnapOffer(null);
+    }
+  }, [snapOffer, mode, selected, t, fps, aiming, tracking, layers]);
+
+  const setAssetKind = async (assetId: string, kind: StickerKind) => {
+    try {
+      const updated = await api.updateAsset(assetId, { kind });
+      setAssetList((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      if (kind === "free") setSnapOffer(null);
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    }
+  };
+
+  const onSnapLayer = (id: string, target: SnapTarget, patch: Pick<Keyframe, "x" | "y" | "scale">) => {
+    changeLayerAt(id, patch);
+    setSnapOffer({ layerId: id, kind: target.kind, box: target.box, t });
+  };
+
+  const activeRegions = wantRegions && regionsState?.key === regionKey && regionsState.data.ok ? regionsState.data : null;
+  const regionsHint =
+    wantRegions && regionsState?.key === regionKey && !regionsState.data.ok
+      ? (regionsState.data.reason ?? "Region detection unavailable")
+      : null;
+
   const aimLayer = aiming ? layers.find((l) => l.id === aiming) : undefined;
   const aim: Aim | null = aimLayer
     ? {
@@ -591,6 +684,55 @@ export default function Editor({
     mode === "stopped" && !aim && selSeg && selectedLayer && isActive(selectedLayer, t) && layerVisible(selectedLayer, t)
       ? (trackAt(selSeg, t).b ?? null)
       : null;
+  const snapInfo =
+    mode === "stopped" &&
+    !aim &&
+    selectedLayer &&
+    selectedAsset &&
+    (selectedKind === "face" || selectedKind === "body") &&
+    isActive(selectedLayer, t) &&
+    layerVisible(selectedLayer, t)
+      ? {
+          layerId: selectedLayer.id,
+          kind: selectedKind,
+          faceBox: selectedAsset.face_box,
+          imgAspect: selectedAsset.height > 0 ? selectedAsset.width / selectedAsset.height : 1,
+          flipped: flipAt(selectedLayer, t),
+        }
+      : null;
+  const snapBar =
+    snapOffer && selectedLayer && snapOffer.layerId === selectedLayer.id && mode === "stopped" && !aim && !tracking ? (
+      <div className="snap-bar" onPointerDown={(e) => e.stopPropagation()}>
+        <span className={`snap-dot kind-${snapOffer.kind}`} />
+        <span>Snapped to {snapOffer.kind === "face" ? "face" : "person"}</span>
+        <button
+          className="primary small"
+          disabled={!gpu?.ok || (inT == null && selectedLayer.start == null)}
+          title={
+            !gpu?.ok
+              ? gpu?.configured
+                ? "GPU PC isn't answering right now"
+                : "Following needs the GPU worker (see README)"
+              : inT == null && selectedLayer.start == null
+                ? "Mark the clip's start and end first"
+                : selSeg
+                  ? "Re-follow this snapped region from here to the end of the shot"
+                  : "Follow this snapped region through the shot"
+          }
+          onClick={() => {
+            const box = snapOffer.box;
+            const range = selSeg ? ([t, segHi(selSeg)] as [number, number]) : undefined;
+            setSnapOffer(null);
+            followObject(selectedLayer, { box }, range, { preservePlacement: true });
+          }}
+        >
+          {selSeg ? "↻ Re-follow from here" : "🎯 Follow"}
+        </button>
+        <button className="link muted small" title="Dismiss" onClick={() => setSnapOffer(null)}>
+          ✕
+        </button>
+      </div>
+    ) : null;
   // where followed stickers are hidden, for the timeline
   const stickerBars = useMemo(
     () =>
@@ -918,7 +1060,7 @@ export default function Editor({
   const crop = cropRect(info.dar, settings);
   const outW = Math.round(settings.width / 2) * 2;
   const outH = Math.round(outW / crop.aspect / 2) * 2;
-  const parent = path.split("/").slice(0, -1).join("/");
+  const parent = path.startsWith("_uploads/") ? "" : path.split("/").slice(0, -1).join("/");
   const updateCaption = (id: string, patch: Partial<Caption>) =>
     setCaptions((cs) => cs.map((c) => (c.id === id ? { ...c, ...patch } : c)));
 
@@ -1015,6 +1157,10 @@ export default function Editor({
             onLayerChange={changeLayerAt}
             aim={aim}
             trackBox={trackBox}
+            regions={activeRegions}
+            snapInfo={snapInfo}
+            onSnapLayer={onSnapLayer}
+            snapBar={snapBar}
           />
 
           {adjust && (
@@ -1290,23 +1436,56 @@ export default function Editor({
                     onShot={() => timeToShot(l.id)}
                   />
                   {(() => {
-                    const mine = assetList.find((a) => a.id === l.asset);
+                    const mine = assetById.get(l.asset);
                     const versions = mine ? assetList.filter((a) => a.group === mine.group).sort((a, b) => a.created - b.created) : [];
-                    if (versions.length < 2) return null;
+                    const kind: StickerKind = mine?.kind ?? "free";
                     return (
-                      <div className="layer-versions">
-                        <span className="muted small">Version:</span>
-                        {versions.map((v) => (
-                          <button
-                            key={v.id}
-                            className={`variant-img ${v.id === l.asset ? "current" : ""}`}
-                            title={`${v.variant || "original"}${v.id === l.asset ? " (in use)" : ""}`}
-                            onClick={() => updateGroup(g, { asset: v.id })}
-                          >
-                            <img src={urls.asset(v.id)} alt={v.variant} className={l.flip ? "mirrored" : ""} />
-                          </button>
-                        ))}
-                      </div>
+                      <>
+                        {versions.length >= 2 && (
+                          <div className="layer-versions">
+                            <span className="muted small">Version:</span>
+                            {versions.map((v) => (
+                              <button
+                                key={v.id}
+                                className={`variant-img ${v.id === l.asset ? "current" : ""}`}
+                                title={`${v.variant || "original"}${v.id === l.asset ? " (in use)" : ""}`}
+                                onClick={() => updateGroup(g, { asset: v.id })}
+                              >
+                                <img src={urls.asset(v.id)} alt={v.variant} className={l.flip ? "mirrored" : ""} />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {mine && (
+                          <div className="layer-kind">
+                            <span className="muted small">Snaps to:</span>
+                            <div className="kind-seg inline" role="group" aria-label="Snap kind">
+                              {(
+                                [
+                                  ["free", "Free", "No snapping — place freely"],
+                                  ["face", "Face", "Snaps onto detected faces (face-to-face alignment)"],
+                                  ["body", "Body", "Snaps onto detected people, fitted to height"],
+                                ] as const
+                              ).map(([k, label, title]) => (
+                                <button
+                                  key={k}
+                                  className={`kind-btn ${kind === k ? `on kind-${k}` : ""}`}
+                                  title={title}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setAssetKind(l.asset, k);
+                                  }}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {l.id === selected && regionsHint && (
+                          <div className="snap-hint muted small">Snapping off — {regionsHint}</div>
+                        )}
+                      </>
                     );
                   })()}
                   <div className="row wrap flips">
