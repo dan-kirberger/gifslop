@@ -21,13 +21,23 @@ export type SearchHit = {
 };
 
 export type PromptCaption = { text: string; position: "top" | "bottom" };
-export type PromptSource = SearchHit & { duration?: number; fps?: number };
+export type PromptMoment = {
+  episode: string;
+  timestamp_ms: number;
+  timestamp: number;
+  quote: string;
+  thumb_url: string;
+};
+export type PromptSource = SearchHit & { duration?: number; fps?: number; moment?: PromptMoment };
 export type PromptPlan = {
   prompt: string;
   query: string;
   source: PromptSource | null;
   ambiguous: boolean;
   candidates: PromptSource[];
+  search_source?: "library" | "frinkiac";
+  frinkiac_query?: string;
+  frinkiac_seasons?: string;
   start: number | null;
   end: number | null;
   format: "gif" | "mp4" | null;
@@ -286,11 +296,15 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   browse: (path: string) => json<Listing>(`/api/browse?${q({ path })}`),
   search: (text: string) => json<SearchHit[]>(`/api/search?${q({ q: text })}`),
-  prompt: (prompt: string, path?: string) =>
+  prompt: (prompt: string, path?: string, moment?: Pick<PromptMoment, "episode" | "timestamp_ms" | "quote">) =>
     json<PromptPlan>("/api/prompt", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(path ? { prompt, path } : { prompt }),
+      body: JSON.stringify({
+        prompt,
+        ...(path ? { path } : {}),
+        ...(moment ? { moment: { episode: moment.episode, timestamp_ms: moment.timestamp_ms, quote: moment.quote } } : {}),
+      }),
     }),
   info: (path: string) => json<MediaInfo>(`/api/media/info?${q({ path })}`),
   shots: (path: string, start: number, dur: number) =>

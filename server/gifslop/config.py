@@ -40,6 +40,10 @@ class Config:
     yunet_model: str = field(default_factory=lambda: _env("YUNET_MODEL", ""))
     # Optional JSON file returning mocked {faces, people} regions for /api/regions without a GPU worker.
     regions_mock: str = field(default_factory=lambda: _env("REGIONS_MOCK", ""))
+    # Frinkiac API base URL for Simpsons quote/moment search in the prompt wizard. Empty disables it.
+    frinkiac_url: str = field(default_factory=lambda: _env("FRINKIAC_URL", "https://frinkiac.com").rstrip("/"))
+    # Allowed Simpsons seasons for Frinkiac results (e.g. "2-9", "1-10", "2,4,7-9", or "all").
+    frinkiac_seasons: str = field(default_factory=lambda: _env("FRINKIAC_SEASONS", "2-9"))
 
     @property
     def cache_dir(self) -> Path:

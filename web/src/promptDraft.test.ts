@@ -106,6 +106,42 @@ describe("promptDraft helpers", () => {
       ),
     ).toEqual(["14:03–14:12", "MP4", '"hello"']);
   });
+
+  it("preserves Frinkiac moment metadata in stashed prompt plans", () => {
+    const plan = makePlan({
+      prompt: 'steamed hams gif saying "me at 2am"',
+      query: "steamed hams",
+      search_source: "frinkiac",
+      frinkiac_query: "steamed hams",
+      frinkiac_seasons: "S2–S9",
+      start: 588.71,
+      end: 596.76,
+      auto_captions: false,
+      captions: [{ text: "me at 2am", position: "bottom" }],
+      candidates: [
+        {
+          kind: "episode",
+          path: "TV/The Simpsons/Season 7/The Simpsons - S07E21 - 22 Short Films About Springfield.mkv",
+          title: "22 Short Films About Springfield",
+          show: "The Simpsons",
+          library: "TV",
+          season: 7,
+          episode: 21,
+          moment: {
+            episode: "S07E21",
+            timestamp_ms: 593468,
+            timestamp: 593.468,
+            quote: "- For steamed hams. - Yes.",
+            thumb_url: "https://frinkiac.com/img/S07E21/593468/medium.jpg",
+          },
+        },
+      ],
+    });
+    const id = savePromptDraft(plan);
+    expect(getPromptDraft(id)).toEqual(plan);
+    expect(planBadges(plan)).toEqual(["9:48–9:56", "GIF", '"me at 2am"']);
+    clearPromptDraft(id);
+  });
 });
 
 describe("edit route prompt param", () => {
